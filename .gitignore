@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+dist/
+# Film sim LUTs: DopamineFrame is paid content, community LUTs have their own licences. Never commit.
+app/src/main/assets/luts/
+tools/candidates/
+tools/out/
+tools/.venv/
