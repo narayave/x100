@@ -37,6 +37,24 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
+import android.hardware.camera2.CaptureRequest
+import androidx.activity.compose.BackHandler
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,23 +62,25 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -69,12 +89,19 @@ private const val TAG = "x100"
 // Calibration knob: 35mm-equivalent focal length of the phone's main lens (most Galaxy S main cameras are 23-24mm).
 private const val MAIN_LENS_MM = 24f
 private val FOCALS = listOf(35, 50, 70)
-private val GRAIN = floatArrayOf(0f, 0.06f, 0.12f) // off / weak / strong
-private val GRAIN_NAMES = listOf("OFF", "WEAK", "STRONG")
 private val MODE_NAMES = mapOf(
-    ExtensionMode.NONE to "STD", ExtensionMode.AUTO to "AUTO", ExtensionMode.HDR to "HDR", ExtensionMode.NIGHT to "NIGHT",
+    ExtensionMode.NONE to "Standard", ExtensionMode.AUTO to "Auto", ExtensionMode.HDR to "HDR", ExtensionMode.NIGHT to "Night",
 )
-private val AMBER = Color(0xFFFFB300)
+private val ENTER = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f) // M3 emphasized decelerate
+private val EXIT = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)  // M3 emphasized accelerate
+
+/** Exposure in thirds of a stop, written the way a camera dial reads: +1⅓, −⅔, ±0. */
+fun evText(thirds: Int): String {
+    if (thirds == 0) return "±0"
+    val whole = abs(thirds) / 3
+    val frac = listOf("", "⅓", "⅔")[abs(thirds) % 3]
+    return (if (thirds > 0) "+" else "−") + (if (whole > 0) "$whole" else "") + frac
+}
 private val EXIF_TAGS = listOf(
     ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED,
     ExifInterface.TAG_OFFSET_TIME, ExifInterface.TAG_OFFSET_TIME_ORIGINAL, ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
@@ -100,12 +127,20 @@ class MainActivity : ComponentActivity() {
     private var camera by mutableStateOf<Camera?>(null)
     private var imageCapture: ImageCapture? = null
 
-    private var luts by mutableStateOf<List<CubeLut>>(emptyList())
-    private var sim by mutableIntStateOf(0)
-    private var strength by mutableFloatStateOf(1f)
-    private var grain by mutableIntStateOf(0)
+    private var sims by mutableStateOf<Map<String, CubeLut>>(emptyMap())
+    private var recipes by mutableStateOf(PRESETS)
+    private var recipeId by mutableLongStateOf(PRESETS.first().id)
+    private val recipe get() = recipes.firstOrNull { it.id == recipeId } ?: recipes.first()
+    private var qOpen by mutableStateOf(false)
+    private var qSetting by mutableIntStateOf(0)
+    private var naming by mutableStateOf<Recipe?>(null) // recipe being renamed
+    private var deleting by mutableStateOf(false)
+    private var awb = -1
+
     private var focal by mutableIntStateOf(35)
-    private var ev by mutableIntStateOf(0)
+    private var evThirds by mutableIntStateOf(0)
+    private var focusPoint by mutableStateOf<Offset?>(null)
+    private var focusTaps by mutableIntStateOf(0)
     private var modes by mutableStateOf(listOf(ExtensionMode.NONE))
     private var mode by mutableIntStateOf(ExtensionMode.NONE)
     private var lastShot by mutableStateOf<Pair<Uri, Bitmap>?>(null)
@@ -128,7 +163,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        sim = prefs.getInt("sim", 0)
+        prefs.getString("recipes", null)
+            ?.let { runCatching { Recipe.listFromJson(it) }.onFailure { e -> Log.e(TAG, "bad saved recipes", e) }.getOrNull() }
+            ?.takeIf { it.isNotEmpty() }?.let { recipes = it }
+        recipeId = prefs.getLong("recipe", recipes.first().id)
         sound.load(MediaActionSound.SHUTTER_CLICK)
 
         glView = GLSurfaceView(this).apply {
@@ -136,11 +174,15 @@ class MainActivity : ComponentActivity() {
             preserveEGLContextOnPause = true
         }
         renderer = PreviewRenderer(glView) { bindCamera() }
-        renderer.lutIndex = sim
         glView.setRenderer(renderer)
         glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        applyRecipe()
         glView.setOnTouchListener { v, e ->
-            if (e.action == MotionEvent.ACTION_UP) focusAt(e.x, e.y, v.width, v.height)
+            if (e.action == MotionEvent.ACTION_UP) {
+                focusAt(e.x, e.y, v.width, v.height)
+                focusPoint = Offset(e.x, e.y)
+                focusTaps++
+            }
             true
         }
 
@@ -162,7 +204,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() { glView.onPause(); super.onPause() }
     override fun onDestroy() { worker.shutdown(); sound.release(); super.onDestroy() }
 
-    // ---- LUTs -------------------------------------------------------------------------------
+    // ---- Film sims + recipes -------------------------------------------------------------------
 
     private fun loadLuts() {
         val files = assets.list("luts").orEmpty().filter { it.endsWith(".cube", true) }.sorted()
@@ -176,16 +218,58 @@ class MainActivity : ComponentActivity() {
             }
         }
         runOnUiThread {
-            luts = loaded
-            renderer.luts = loaded
-            if (sim >= loaded.size) selectSim(0)
+            sims = loaded.associateBy { it.name }
+            applyRecipe()
         }
     }
 
-    private fun selectSim(i: Int) {
-        sim = i
-        renderer.lutIndex = i
-        prefs.edit().putInt("sim", i).apply()
+    /** Push the current recipe to the viewfinder and the camera's white balance. */
+    private fun applyRecipe() {
+        val r = recipe
+        renderer.look = r.look(sims[r.sim])
+        renderer.refresh()
+        setAwb(r.awbMode())
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun setAwb(mode: Int) {
+        val cam = camera ?: return
+        if (mode == awb) return
+        awb = mode
+        runCatching {
+            Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(
+                CaptureRequestOptions.Builder().setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, mode).build(),
+            )
+        }.onFailure { Log.w(TAG, "white balance preset not applied", it) }
+    }
+
+    private fun saveRecipes() =
+        prefs.edit().putString("recipes", Recipe.listToJson(recipes)).putLong("recipe", recipeId).apply()
+
+    private fun selectRecipe(r: Recipe) {
+        recipeId = r.id
+        saveRecipes()
+        applyRecipe()
+    }
+
+    private fun editRecipe(r: Recipe) {
+        recipes = recipes.map { if (it.id == r.id) r else it }
+        saveRecipes()
+        applyRecipe()
+    }
+
+    private fun duplicateRecipe() {
+        val src = recipe
+        val copy = src.copy(id = System.currentTimeMillis(), name = "${src.name} copy")
+        recipes = recipes.toMutableList().apply { add(indexOf(src) + 1, copy) }
+        selectRecipe(copy)
+        naming = copy
+    }
+
+    private fun deleteRecipe() {
+        val i = recipes.indexOf(recipe)
+        recipes = recipes.filterIndexed { k, _ -> k != i }
+        selectRecipe(recipes[min(i, recipes.size - 1)])
     }
 
     // ---- Camera -----------------------------------------------------------------------------
@@ -237,7 +321,9 @@ class MainActivity : ComponentActivity() {
         imageCapture = capture
         camera?.cameraInfo?.zoomState?.value?.let { Log.i(TAG, "zoom range ${it.minZoomRatio}..${it.maxZoomRatio}") }
         applyZoom()
-        camera?.cameraControl?.setExposureCompensationIndex(ev)
+        setEv(evThirds)
+        awb = -1
+        setAwb(recipe.awbMode())
     }
 
     private fun applyZoom() {
@@ -247,12 +333,13 @@ class MainActivity : ComponentActivity() {
         cam.cameraControl.setZoomRatio(if (z == null) ratio else ratio.coerceIn(z.minZoomRatio, z.maxZoomRatio))
     }
 
-    private fun stepEv(dir: Int) {
+    private fun setEv(thirds: Int) {
         val st = camera?.cameraInfo?.exposureState ?: return
         if (!st.isExposureCompensationSupported) return
-        val third = max(1, ((1f / 3f) / st.exposureCompensationStep.toFloat()).roundToInt())
-        ev = (ev + dir * third).coerceIn(st.exposureCompensationRange.lower, st.exposureCompensationRange.upper)
-        camera?.cameraControl?.setExposureCompensationIndex(ev)
+        val idx = (thirds / 3f / st.exposureCompensationStep.toFloat()).roundToInt()
+            .coerceIn(st.exposureCompensationRange.lower, st.exposureCompensationRange.upper)
+        evThirds = thirds
+        camera?.cameraControl?.setExposureCompensationIndex(idx)
     }
 
     private fun focusAt(x: Float, y: Float, w: Int, h: Int) {
@@ -267,16 +354,15 @@ class MainActivity : ComponentActivity() {
     private fun shoot() {
         val ic = imageCapture ?: return
         val tmp = File(cacheDir, "cap_${System.nanoTime()}.jpg")
-        val lut = luts.getOrNull(sim)
-        val s = strength
-        val g = GRAIN[grain]
+        val look = renderer.look
+        val name = recipe.name
         val mm = focal
         sound.play(MediaActionSound.SHUTTER_CLICK)
         glView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         developing++
         ic.takePicture(ImageCapture.OutputFileOptions.Builder(tmp).build(), worker, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(r: ImageCapture.OutputFileResults) {
-                val uri = develop(tmp, lut, s, g, mm)
+                val uri = develop(tmp, look, name, mm)
                 val thumb = uri?.let { runCatching { contentResolver.loadThumbnail(it, Size(240, 240), null) }.getOrNull() }
                 runOnUiThread {
                     developing--
@@ -292,11 +378,11 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Never lose a shot: if the film sim step fails, save the untouched original instead. */
-    private fun develop(tmp: File, lut: CubeLut?, strength: Float, grain: Float, focalMm: Int): Uri? {
+    private fun develop(tmp: File, look: Look, name: String, focalMm: Int): Uri? {
         val out = File(cacheDir, "dev.jpg")
         return try {
             try {
-                render(tmp, out, lut, strength, grain, focalMm)
+                render(tmp, out, look, name, focalMm)
             } catch (e: Throwable) {
                 Log.e(TAG, "develop failed, saving original", e)
                 runOnUiThread { toast("Film sim failed: saved the original") }
@@ -313,7 +399,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun render(src: File, out: File, lut: CubeLut?, strength: Float, grain: Float, focalMm: Int) {
+    private fun render(src: File, out: File, look: Look, name: String, focalMm: Int) {
         val exif = ExifInterface(src)
         val opts = BitmapFactory.Options().apply { inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB) }
         var bmp = checkNotNull(BitmapFactory.decodeFile(src.path, opts)) { "could not decode capture" }
@@ -336,13 +422,13 @@ class MainActivity : ComponentActivity() {
             bmp = Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
         }
 
-        val graded = still.process(bmp, lut, strength, grain)
+        val graded = still.process(bmp, look)
         bmp.recycle()
         out.outputStream().use { graded.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         val outExif = ExifInterface(out)
         for (tag in EXIF_TAGS) exif.getAttribute(tag)?.let { outExif.setAttribute(tag, it) }
         outExif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, focalMm.toString())
-        outExif.setAttribute(ExifInterface.TAG_SOFTWARE, "x100 ${lut?.name ?: "STD"}")
+        outExif.setAttribute(ExifInterface.TAG_SOFTWARE, "x100 $name")
         outExif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, graded.width.toString())
         outExif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, graded.height.toString())
         outExif.saveAttributes()
@@ -377,74 +463,117 @@ class MainActivity : ComponentActivity() {
     // ---- UI ---------------------------------------------------------------------------------
 
     @Composable
-    private fun Label(text: String, selected: Boolean = false, onClick: () -> Unit) = Text(
-        text,
-        color = if (selected) AMBER else Color.White,
-        fontFamily = FontFamily.Monospace,
-        fontSize = 13.sp,
-        letterSpacing = 1.sp,
-        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 10.dp),
-    )
+    private fun Ui() = X100Theme {
+        BackHandler(qOpen) { qOpen = false }
+        Box(Modifier.fillMaxSize().background(Ink.Body).systemBarsPadding()) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Control(MODE_NAMES.getValue(mode), selected = mode != ExtensionMode.NONE) {
+                        mode = modes[(modes.indexOf(mode) + 1) % modes.size]
+                        bindCamera()
+                    }
+                    Row {
+                        FOCALS.forEach { mm -> Control("${mm}mm", selected = focal == mm) { focal = mm; applyZoom() } }
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.aspectRatio(2f / 3f)) { // 3:2 frame, held upright
+                        AndroidView({ glView }, Modifier.fillMaxSize())
+                        focusPoint?.let { p -> key(focusTaps) { FocusMark(p) } }
+                        Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
+                            Text(recipe.name, style = Type.overlay)
+                            Text(if (recipe.sim in sims) recipe.sim else "${recipe.sim} (missing)", style = Type.overlaySmall)
+                        }
+                        if (evThirds != 0) Text(evText(evThirds), style = Type.overlay, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp))
+                    }
+                }
+                Dial(
+                    19, evThirds + 9, { setEv(it - 9) },
+                    { i -> if ((i - 9) % 3 == 0) evText(i - 9) else null },
+                    step = 17.dp, description = "Exposure", modifier = Modifier.padding(top = 4.dp),
+                )
+                RecipeStrip(recipes, recipeId, ::selectRecipe)
+                Row(
+                    Modifier.fillMaxWidth().height(104.dp).padding(horizontal = 36.dp),
+                    Arrangement.SpaceBetween, Alignment.CenterVertically,
+                ) {
+                    LastShot()
+                    Shutter(::shoot)
+                    Box(
+                        Modifier.size(52.dp).border(1.dp, Ink.Hairline, CircleShape).clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Recipe settings") { qOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("Q", style = Type.value) }
+                }
+            }
+
+            AnimatedVisibility(
+                qOpen, Modifier.align(Alignment.BottomCenter),
+                enter = slideInVertically(tween(300, easing = ENTER)) { it } + fadeIn(tween(150)),
+                exit = slideOutVertically(tween(200, easing = EXIT)) { it } + fadeOut(tween(200)),
+            ) {
+                val r = recipe
+                QPanel(
+                    r, settings(sims.keys.sorted().ifEmpty { listOf(r.sim) }), qSetting, { qSetting = it }, ::editRecipe,
+                    canDelete = recipes.size > 1, onRename = { naming = r }, onDuplicate = ::duplicateRecipe,
+                    onDelete = { deleting = true }, onDone = { qOpen = false },
+                )
+            }
+        }
+
+        naming?.let { r ->
+            var text by remember(r.id) { mutableStateOf(r.name) }
+            AlertDialog(
+                onDismissRequest = { naming = null },
+                title = { Text("Recipe name") },
+                text = { OutlinedTextField(text, { text = it }, singleLine = true) },
+                confirmButton = {
+                    TextButton({ editRecipe(recipe.copy(name = text.trim().ifEmpty { r.name })); naming = null }) { Text("Save") }
+                },
+                dismissButton = { TextButton({ naming = null }) { Text("Cancel") } },
+            )
+        }
+        if (deleting) AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete ${recipe.name}?") },
+            text = { Text("The recipe is removed from this phone. Photos already taken stay as they are.") },
+            confirmButton = { TextButton({ deleteRecipe(); deleting = false }) { Text("Delete") } },
+            dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
+        )
+    }
 
     @Composable
-    private fun Ui() {
-        Column(
-            Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(horizontal = 8.dp),
+    private fun LastShot() {
+        val pulse by rememberInfiniteTransition(label = "developing")
+            .animateFloat(0.3f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse")
+        Box(
+            Modifier.size(52.dp).clip(RoundedCornerShape(4.dp)).background(Ink.Raised)
+                .then(if (developing > 0) Modifier.border(2.dp, Ink.Brass.copy(alpha = pulse), RoundedCornerShape(4.dp)) else Modifier)
+                .clickable(enabled = lastShot != null, role = Role.Button, onClickLabel = "Open last photo") {
+                    lastShot?.let { openShot(it.first) }
+                },
         ) {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Label(MODE_NAMES.getValue(mode), selected = mode != ExtensionMode.NONE) {
-                    mode = modes[(modes.indexOf(mode) + 1) % modes.size]
-                    bindCamera()
-                }
-                Row {
-                    FOCALS.forEach { mm -> Label("$mm", selected = focal == mm) { focal = mm; applyZoom() } }
-                }
-                Label("GRAIN ${GRAIN_NAMES[grain]}", selected = grain > 0) {
-                    grain = (grain + 1) % GRAIN.size
-                    renderer.grain = GRAIN[grain]
-                }
-            }
+            lastShot?.let { Image(it.second.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        }
+    }
 
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                AndroidView({ glView }, Modifier.aspectRatio(2f / 3f)) // 3:2 frame, held upright
-            }
-
-            Row(Modifier.fillMaxWidth(), Arrangement.Center, Alignment.CenterVertically) {
-                val step = camera?.cameraInfo?.exposureState?.exposureCompensationStep?.toFloat() ?: 0f
-                Label("−") { stepEv(-1) }
-                Text("%+.1f EV".format(ev * step), color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                Label("+") { stepEv(1) }
-            }
-
-            Row(Modifier.fillMaxWidth(), Arrangement.Center) {
-                if (luts.isEmpty()) {
-                    Text("NO FILM SIMS: add .cube files to assets/luts", color = Color.Gray, fontSize = 12.sp)
-                }
-                luts.forEachIndexed { i, l -> Label(l.name.uppercase(), selected = i == sim) { selectSim(i) } }
-            }
-            Slider(
-                value = strength,
-                onValueChange = { strength = it; renderer.strength = it },
-                colors = SliderDefaults.colors(thumbColor = AMBER, activeTrackColor = AMBER),
-                modifier = Modifier.padding(horizontal = 24.dp),
-            )
-
-            Row(Modifier.fillMaxWidth().height(100.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)).background(Color.DarkGray)
-                        .clickable { lastShot?.let { openShot(it.first) } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    lastShot?.let {
-                        Image(it.second.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    }
-                    if (developing > 0) Text("…", color = AMBER, fontSize = 20.sp)
-                }
-                Box(
-                    Modifier.size(76.dp).border(3.dp, Color.White, CircleShape).padding(7.dp)
-                        .clip(CircleShape).background(Color.White).clickable { shoot() },
-                )
-                Spacer(Modifier.size(56.dp))
+    /** Brass focus brackets where you tapped; they fade once the camera has had a moment to focus. */
+    @Composable
+    private fun FocusMark(p: Offset) {
+        val alpha = remember { Animatable(1f) }
+        LaunchedEffect(Unit) {
+            delay(700)
+            alpha.animateTo(0f, tween(300))
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val h = 36.dp.toPx()
+            val arm = 10.dp.toPx()
+            val c = Ink.Brass.copy(alpha = alpha.value)
+            val w = 1.5.dp.toPx()
+            for (sx in listOf(-1f, 1f)) for (sy in listOf(-1f, 1f)) {
+                val corner = Offset(p.x + sx * h, p.y + sy * h)
+                drawLine(c, corner, Offset(corner.x - sx * arm, corner.y), w)
+                drawLine(c, corner, Offset(corner.x, corner.y - sy * arm), w)
             }
         }
     }

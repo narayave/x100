@@ -1,7 +1,15 @@
 # x100
 
 Personal Android camera (sideloaded, not on Play Store) that makes Galaxy photos look like Fujifilm X100VI shots:
-live Classic Chrome / Classic Neg film sims, 35/50/70mm framing, 3:2, grain, EV dial.
+live Classic Chrome / Classic Neg film sims with Fuji-style recipes (white balance + shift, highlight/shadow,
+color, color chrome, FX blue, grain, sharpness, clarity), 35/50/70mm framing, 3:2, EV dial.
+
+## Recipes
+
+Tap **Q** for the Fuji-style quick menu: every setting of the current recipe in a grid, edited live on the
+viewfinder. Edits save automatically; Duplicate to branch a recipe, Rename, Delete. Recipes are stored on the phone
+(SharedPreferences JSON). The app starts with 8 X-Trans V recipes from fujixweekly.com (`PRESETS` in `Recipe.kt`).
+Dynamic range and noise reduction are skipped: Samsung's processing has already done both before we see the photo.
 Photos save to `DCIM/X100/DSCFnnnn.JPG`.
 
 ## Build the APK
@@ -43,4 +51,11 @@ tools/.venv/bin/python -I tools/lut_tools.py check   # derive() self-check again
 ## Tuning knobs
 
 - `MAIN_LENS_MM` in `MainActivity.kt`: 35mm-equivalent of the main lens (24 for the S25), which drives 35/50/70 framing.
-- `GRAIN` in `MainActivity.kt`: grain strength for weak/strong.
+- Top of the "Recipe -> shader amounts" section in `Recipe.kt`: how much one Fuji step does (WB shift, tone, color,
+  chrome, sharpness, clarity, grain). Set by eye; calibrate against in-camera RAW conversions from a real Fuji.
+- `CLARITY_DIV` / `GRAIN_DIV` in `LutRenderer.kt`: clarity radius and grain size as fractions of the short side.
+
+## Test on an emulator
+
+`sdkmanager emulator "system-images;android-35;google_apis;arm64-v8a"`, create an AVD with `hw.camera.back=virtualscene`,
+then `adb install -r dist/x100.apk`. The virtual scene is enough to check the shaders, preview rotation and saving.
