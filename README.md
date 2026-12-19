@@ -2,19 +2,24 @@
 
 Personal Android camera (sideloaded, not on Play Store) that makes Galaxy photos look like Fujifilm X100VI shots:
 live Classic Chrome / Classic Neg film sims with Fuji-style recipes (white balance + shift, highlight/shadow,
-color, color chrome, FX blue, grain, sharpness, clarity), 35/50/70mm framing, 3:2, EV dial.
+color, color chrome, FX blue, grain, sharpness, clarity), 24/35/50/70mm framing, 3:2, EV dial.
+
+**Lenses**: 24mm is the main camera, uncropped. 70mm switches to the real 3x telephoto (`TELE_ZOOM`). 35 and 50mm have no
+lens of their own, so they crop the main camera, like the phone's own 2x.
 
 ## Recipes
 
 Tap **Q** for the Fuji-style quick menu: every setting of the current recipe in a grid, edited live on the
-viewfinder. Edits save automatically; Save as new to branch a recipe, Rename, Delete. Recipes are stored on the phone
+viewfinder. Edits save automatically; Save as new to branch a recipe, Rename, Delete. **Reorder** opens the whole
+list from the right: hold a recipe and drag it to change its place in the strip. Recipes are stored on the phone
 (SharedPreferences JSON). The app starts with 8 X-Trans V recipes plus plain Portra 400 from fujixweekly.com (`PRESETS` in `Recipe.kt`).
 Dynamic range and noise reduction are skipped: Samsung's processing has already done both before we see the photo.
 Photos save to `DCIM/X100/DSCFnnnn.JPG`. Each photo carries its recipe in EXIF: readable settings in
-ImageDescription, JSON in UserComment. **From photo** in the Q menu reads that back into a new saved recipe.
+ImageDescription, JSON in UserComment. Videos carry the same in MP4 metadata (`com.apple.quicktime.software` /
+`description`, plus `com.vedanth.x100.recipe` JSON). **From photo** in the Q menu reads either back into a new saved recipe.
 
-**Edit** (above the thumbnail) opens any photo on the phone, shows it with the current recipe, and saves a
-re-developed copy. Shots taken from now on keep their untouched camera original in app storage
+**Edit** (above the thumbnail) opens any photo or video on the phone, shows it with the current recipe, and saves a
+re-developed copy (3:2, like everything x100 makes; HDR videos are tone-mapped to SDR). Shots taken from now on keep their untouched camera original in app storage
 (`files/originals/<ImageUniqueID>.jpg`), so re-editing never stacks looks. Older x100 photos have no original and get
 the new look on top of the old one; the editor says so.
 
@@ -24,14 +29,17 @@ permission), so an uninstall + reinstall hides older shots from the roll; they s
 
 **Selfie** switches to the front camera: the viewfinder is mirrored, saved photos and videos are not.
 
-**Video** (above the shutter) records the viewfinder's look, upright, as `DSCFnnnn.MP4` (H.264, ~1080p, 30fps, AAC). The
-look pass is drawn a second time into a MediaRecorder surface. Video files don't carry the recipe.
+**Video** (above the shutter): the viewfinder shows the look, but the camera records the clean stream (up to 4K, 4:3,
+stabilized when the phone supports it) to `files/originals/<id>.mp4`. When you stop, Media3 Transformer develops it with
+the recipe into `DSCFnnnn.MP4` (the thumbnail pulses meanwhile, roughly the clip's length). The clean clip is kept, so
+re-editing never stacks looks; a develop cut short by the app being killed finishes on the next launch.
 
 ## Build the APK
 
 ```bash
 export JAVA_HOME=$(brew --prefix openjdk@17)
-./gradlew test dist          # -> dist/x100.apk
+./gradlew test dist          # -> dist/x100.apk       updates the installed X100
+./gradlew distBeta           # -> dist/x100-beta.apk  installs next to it as "X100 β" (own recipes and roll)
 ```
 
 Needs the Android SDK at the path in `local.properties` (`sdkmanager "platforms;android-35" "build-tools;35.0.0" platform-tools`).
@@ -43,7 +51,8 @@ Needs the Android SDK at the path in `local.properties` (`sdkmanager "platforms;
    - send `dist/x100.apk` to the phone (Quick Share / Drive), tap it, allow "Install unknown apps"; or
    - USB debugging on, then `adb install -r dist/x100.apk`.
 
-Rebuilds on the same Mac keep the same debug key, so updates install over the old app.
+Rebuilds on the same Mac keep the same debug key, so updates install over the old app. Bump `versionCode` /
+`versionName` in `app/build.gradle.kts` for each release.
 
 ## Film sims
 

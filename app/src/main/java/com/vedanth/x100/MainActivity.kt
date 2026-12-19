@@ -1,6 +1,9 @@
+@file:OptIn(UnstableApi::class)
+
 package com.vedanth.x100
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
@@ -9,9 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.Matrix
-import android.media.MediaRecorder
-import android.os.Build
-import android.os.ParcelFileDescriptor
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -28,6 +29,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.CameraState
@@ -36,12 +39,34 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.MdtaMetadataEntry
+import androidx.media3.exoplayer.MetadataRetriever
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.InAppMp4Muxer
+import androidx.media3.transformer.Transformer
 import android.hardware.camera2.CaptureRequest
 import androidx.activity.compose.BackHandler
 import androidx.camera.camera2.interop.Camera2CameraControl
@@ -57,7 +82,9 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -78,6 +105,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -99,7 +127,10 @@ import kotlin.math.roundToInt
 private const val TAG = "x100"
 // Calibration knob: 35mm-equivalent focal length of the phone's main lens (most Galaxy S main cameras are 23-24mm).
 private const val MAIN_LENS_MM = 24f
-private val FOCALS = listOf(35, 50, 70)
+// Calibration knob: zoom ratio at which the back camera switches to its telephoto lens (3x = 72mm on the S25).
+// Framings within 10% of it use the real lens instead of cropping the main one.
+private const val TELE_ZOOM = 3f
+private val FOCALS = listOf(24, 35, 50, 70)
 private val MODE_NAMES = mapOf(
     ExtensionMode.NONE to "Standard", ExtensionMode.AUTO to "Auto", ExtensionMode.HDR to "HDR", ExtensionMode.NIGHT to "Night",
 )
@@ -126,9 +157,21 @@ private val EXIF_TAGS = listOf(
 )
 
 private const val EDIT_PREVIEW_PX = 1600
+// MP4 metadata (mdta keys) on x100 videos. The quicktime ones are what other apps show.
+private const val KEY_SOFTWARE = "com.apple.quicktime.software"
+private const val KEY_DESCRIPTION = "com.apple.quicktime.description"
+private const val KEY_RECIPE = "com.vedanth.x100.recipe" // JSON, read back by "From photo"
+private const val KEY_ID = "com.vedanth.x100.id"         // finds the clean original for later edits
+// Recorder outcomes that still leave a playable file.
+private val KEPT = setOf(
+    VideoRecordEvent.Finalize.ERROR_NONE, VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
+    VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE, VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE,
+    VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED,
+)
+private var resumedPending = false // once per process, not per activity
 
-/** A photo open in the editor. [src] is the untouched original; [stacked] means we only had the developed copy. */
-private class Edit(val src: File, val id: String, val stacked: Boolean, val focalMm: Int?)
+/** A photo or video open in the editor. [src] is the untouched original; [stacked] means we only had the developed copy. */
+private class Edit(val src: Uri, val id: String, val stacked: Boolean, val focalMm: Int?, val video: Boolean)
 
 /** One photo or video in DCIM/X100. */
 private class Shot(val uri: Uri, val video: Boolean)
@@ -153,6 +196,7 @@ class MainActivity : ComponentActivity() {
     private var qSetting by mutableIntStateOf(0)
     private var naming by mutableStateOf<Recipe?>(null) // recipe being renamed
     private var deleting by mutableStateOf(false)
+    private var reordering by mutableStateOf(false)
     private var awb = -1
 
     private var focal by mutableIntStateOf(35)
@@ -166,34 +210,34 @@ class MainActivity : ComponentActivity() {
 
     private var video by mutableStateOf(false)
     private var recording by mutableStateOf(false)
-    private var recorder: MediaRecorder? = null
-    private var recFile: ParcelFileDescriptor? = null
-    private var recUri: Uri? = null
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var activeRec: Recording? = null
+    private var rotation = Surface.ROTATION_0 // which way up the phone is, for photos and videos
     private var front by mutableStateOf(false)
     private var editing by mutableStateOf<Edit?>(null)
     private var roll by mutableStateOf<List<Shot>?>(null) // the in-app viewer, newest first
     private var editBase: Bitmap? = null // the photo, preview-sized, before the look
     private var editPreview by mutableStateOf<Bitmap?>(null)
     private val editGen = AtomicInteger()
-    private var deviceDegrees = 0 // how far the phone is turned from portrait, for the video's rotation flag
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) {} // no = silent video
     private val pickEdit = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { worker.execute { loadEdit(it) } }
     }
-    private val pickPhoto = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::importRecipe) }
+    private val pickShot = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::importRecipe) }
 
     private val orientation by lazy {
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(o: Int) {
                 if (o == ORIENTATION_UNKNOWN) return
-                deviceDegrees = (o + 45) / 90 * 90 % 360
-                imageCapture?.targetRotation = when (o) {
+                rotation = when (o) {
                     in 45 until 135 -> Surface.ROTATION_270
                     in 135 until 225 -> Surface.ROTATION_180
                     in 225 until 315 -> Surface.ROTATION_90
                     else -> Surface.ROTATION_0
                 }
+                imageCapture?.targetRotation = rotation
+                videoCapture?.targetRotation = rotation
             }
         }
     }
@@ -212,7 +256,6 @@ class MainActivity : ComponentActivity() {
 
         glView = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
-            setEGLConfigChooser(recordableConfig)
             preserveEGLContextOnPause = true
         }
         renderer = PreviewRenderer(glView) { bindCamera() }
@@ -263,6 +306,7 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             sims = loaded.associateBy { it.name }
             applyRecipe()
+            if (!resumedPending) { resumedPending = true; resumePending() }
         }
     }
 
@@ -310,6 +354,11 @@ class MainActivity : ComponentActivity() {
         naming = copy
     }
 
+    private fun moveRecipe(from: Int, to: Int) {
+        recipes = recipes.toMutableList().apply { add(to, removeAt(from)) }
+        saveRecipes()
+    }
+
     private fun deleteRecipe() {
         val i = recipes.indexOf(recipe)
         recipes = recipes.filterIndexed { k, _ -> k != i }
@@ -338,12 +387,22 @@ class MainActivity : ComponentActivity() {
         modes = listOf(ExtensionMode.NONE) +
             listOf(ExtensionMode.AUTO, ExtensionMode.HDR, ExtensionMode.NIGHT).filter { em?.isExtensionAvailable(lens, it) == true }
         if (mode !in modes) mode = ExtensionMode.NONE
-        val selector = em?.takeIf { mode != ExtensionMode.NONE }?.getExtensionEnabledCameraSelector(lens, mode) ?: lens
+        // Extensions can't record video, so video always uses the plain camera.
+        val selector = em?.takeIf { mode != ExtensionMode.NONE && !video }?.getExtensionEnabledCameraSelector(lens, mode) ?: lens
         val ratio43 = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        // Stabilizing the preview stabilizes the recording the same way, so the framing you see is what you get.
+        val stabilize = video && runCatching { Preview.getPreviewCapabilities(p.getCameraInfo(lens)).isStabilizationSupported }.getOrDefault(false)
         val preview = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(ratio43).build())
+            .apply { if (stabilize) setPreviewStabilizationEnabled(true) }
             .build()
         preview.setSurfaceProvider(renderer.surfaceProvider)
+        // The clean camera stream at up to 4K, 4:3 like the viewfinder; the look goes on afterwards (developVideo).
+        val vc = VideoCapture.Builder(
+            Recorder.Builder().setAspectRatio(AspectRatio.RATIO_4_3)
+                .setQualitySelector(QualitySelector.from(Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.UHD)))
+                .build(),
+        ).setTargetRotation(rotation).build()
         // Cap at 12MP: 50/200MP frames blow past GPU texture limits and memory.
         val capture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -352,16 +411,20 @@ class MainActivity : ComponentActivity() {
                     ResolutionStrategy(Size(4000, 3000), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
                 ).build(),
             )
+            .setTargetRotation(rotation)
             .build()
+        val output: UseCase = if (video) vc else capture
         p.unbindAll()
+        imageCapture = null
+        videoCapture = null
         camera = try {
-            p.bindToLifecycle(this, selector, preview, capture)
+            p.bindToLifecycle(this, selector, preview, output)
         } catch (e: Exception) {
             Log.e(TAG, "bind failed", e)
             toast("Camera failed: ${e.message}")
             return
         }
-        imageCapture = capture
+        if (video) videoCapture = vc else imageCapture = capture
         // Zoom, EV and white balance are dropped if set before the camera is open, so set them once it is.
         val state = camera!!.cameraInfo.cameraState
         state.removeObservers(this)
@@ -384,17 +447,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun chooseVideo(on: Boolean) {
-        if (recording) return
+        if (recording || video == on) return
         video = on
         if (on && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             askMic.launch(Manifest.permission.RECORD_AUDIO)
         }
+        bindCamera()
     }
 
     private fun applyZoom() {
         val cam = camera ?: return
         val z = cam.cameraInfo.zoomState.value
-        val ratio = focal / MAIN_LENS_MM
+        val want = focal / MAIN_LENS_MM
+        // 70mm is 2.92x, just short of the telephoto, which would crop the main lens; use the telephoto itself.
+        val ratio = if (!front && abs(want - TELE_ZOOM) < TELE_ZOOM * 0.1f) TELE_ZOOM else want
         cam.cameraControl.setZoomRatio(if (z == null) ratio else ratio.coerceIn(z.minZoomRatio, z.maxZoomRatio))
     }
 
@@ -426,7 +492,7 @@ class MainActivity : ComponentActivity() {
         developing++
         ic.takePicture(ImageCapture.OutputFileOptions.Builder(tmp).build(), worker, object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(r: ImageCapture.OutputFileResults) {
-                val id = UUID.randomUUID().toString().replace("-", "")
+                val id = newId()
                 val src = original(id).takeIf { tmp.renameTo(it) } ?: tmp
                 val uri = develop(src, look, rec, mm, id)
                 tmp.delete()
@@ -441,8 +507,10 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    // ponytail: originals are kept forever (~4MB each); prune old ones if storage ever matters.
-    private fun original(id: String) = File(filesDir, "originals").apply { mkdirs() }.resolve("$id.jpg")
+    // ponytail: originals are kept forever (~4MB a photo, ~400MB a minute of 4K video); prune old ones if storage matters.
+    private fun original(id: String, ext: String = "jpg") = File(filesDir, "originals").apply { mkdirs() }.resolve("$id.$ext")
+
+    private fun newId() = UUID.randomUUID().toString().replace("-", "")
 
     /** Put [uri] in the last-shot thumbnail. Worker thread. */
     private fun showLast(uri: Uri?) {
@@ -482,22 +550,25 @@ class MainActivity : ComponentActivity() {
 
     // ---- Edit an earlier photo with any recipe --------------------------------------------------
 
+    private fun isVideo(uri: Uri) = contentResolver.getType(uri)?.startsWith("video/") == true
+
     /** Opens [uri] in the editor. Uses the untouched original when this app kept one. Worker thread. */
     private fun loadEdit(uri: Uri) {
+        if (isVideo(uri)) return loadVideoEdit(uri)
         val tmp = File(cacheDir, "edit_${System.nanoTime()}.jpg")
         try {
             checkNotNull(contentResolver.openInputStream(uri)).use { i -> tmp.outputStream().use { i.copyTo(it) } }
             val exif = ExifInterface(tmp)
             val kept = exif.getAttribute(ExifInterface.TAG_IMAGE_UNIQUE_ID)?.takeIf { original(it).exists() }
             val developed = Recipe.fromExif(exif.getAttribute(ExifInterface.TAG_USER_COMMENT)) != null
-            val id = kept ?: UUID.randomUUID().toString().replace("-", "")
+            val id = kept ?: newId()
             val src = original(id)
             if (kept == null) tmp.copyTo(src) // so edits of the edit start from this photo, not from its new look
             val base = prepare(src, ExifInterface(src), EDIT_PREVIEW_PX)
             val focalMm = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)?.toIntOrNull()
             runOnUiThread {
                 editBase = base
-                editing = Edit(src, id, stacked = developed && kept == null, focalMm)
+                editing = Edit(Uri.fromFile(src), id, stacked = developed && kept == null, focalMm, video = false)
                 renderEdit()
             }
         } catch (e: Exception) {
@@ -505,6 +576,35 @@ class MainActivity : ComponentActivity() {
             runOnUiThread { toast("Couldn't open that photo") }
         } finally {
             tmp.delete()
+        }
+    }
+
+    /**
+     * Videos aren't copied (they're big and stay in the gallery); x100's own clips edit from their clean original.
+     * The preview is the first frame. Worker thread.
+     */
+    private fun loadVideoEdit(uri: Uri) {
+        try {
+            val meta = videoMeta(uri)
+            val kept = meta[KEY_ID]?.takeIf { original(it, "mp4").exists() }
+            val src = kept?.let { Uri.fromFile(original(it, "mp4")) } ?: uri
+            val frame = MediaMetadataRetriever().run {
+                try {
+                    setDataSource(this@MainActivity, src)
+                    getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, EDIT_PREVIEW_PX, EDIT_PREVIEW_PX)
+                } finally {
+                    release()
+                }
+            }
+            val base = cropTo32(checkNotNull(frame) { "no video frame" }, 0)
+            runOnUiThread {
+                editBase = base
+                editing = Edit(src, kept ?: newId(), stacked = KEY_RECIPE in meta && kept == null, null, video = true)
+                renderEdit()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "could not open video for editing", e)
+            runOnUiThread { toast("Couldn't open that video") }
         }
     }
 
@@ -525,9 +625,10 @@ class MainActivity : ComponentActivity() {
         val look = recipe.look(sims[recipe.sim])
         val r = recipe
         closeEdit()
+        if (e.video) return developVideo(e.src, r, e.id, fallback = null)
         developing++
         worker.execute {
-            showLast(develop(e.src, look, r, e.focalMm, e.id))
+            showLast(develop(File(checkNotNull(e.src.path)), look, r, e.focalMm, e.id))
             runOnUiThread { developing--; toast("Saved with ${r.name}") }
         }
     }
@@ -570,25 +671,19 @@ class MainActivity : ComponentActivity() {
             inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             inSampleSize = sample
         }
-        var bmp = checkNotNull(BitmapFactory.decodeFile(src.path, opts)) { "could not decode photo" }
-
-        // Crop to 3:2 (long:short) around the center, then rotate upright, in one allocation.
-        val w = bmp.width
-        val h = bmp.height
-        val long = max(w, h)
-        val short = min(w, h)
-        val cropLong = min(long, short * 3 / 2)
-        val cropShort = min(short, long * 2 / 3)
-        val cw = if (w >= h) cropLong else cropShort
-        val ch = if (w >= h) cropShort else cropLong
-        val m = Matrix().apply { postRotate(exif.rotationDegrees.toFloat()) }
-        bmp = Bitmap.createBitmap(bmp, (w - cw) / 2, (h - ch) / 2, cw, ch, m, true)
-
+        var bmp = cropTo32(checkNotNull(BitmapFactory.decodeFile(src.path, opts)) { "could not decode photo" }, exif.rotationDegrees)
         if (max(bmp.width, bmp.height) > maxLong) {
             val k = maxLong.toFloat() / max(bmp.width, bmp.height)
             bmp = Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
         }
         return bmp
+    }
+
+    /** Crop to 3:2 (long:short) around the center, then turn by [degrees], in one allocation. */
+    private fun cropTo32(bmp: Bitmap, degrees: Int): Bitmap {
+        val (cw, ch) = crop32(bmp.width, bmp.height)
+        val m = Matrix().apply { postRotate(degrees.toFloat()) }
+        return Bitmap.createBitmap(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch, m, true)
     }
 
     private fun render(src: File, out: File, look: Look, recipe: Recipe, focalMm: Int?, id: String) {
@@ -627,97 +722,126 @@ class MainActivity : ComponentActivity() {
     private fun publish(uri: Uri) =
         contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
 
-    private fun save(file: File): Uri {
-        val uri = newMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "JPG", "image/jpeg")
+    private fun save(file: File, video: Boolean = false): Uri {
+        val uri = if (video) newMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "MP4", "video/mp4")
+        else newMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "JPG", "image/jpeg")
         checkNotNull(contentResolver.openOutputStream(uri)).use { o -> file.inputStream().use { it.copyTo(o) } }
         publish(uri)
         return uri
     }
 
-    // ---- Video: the viewfinder's look pass, drawn a second time into the encoder -----------------
+    // ---- Video: record the clean camera stream, then develop it with the recipe ------------------------
 
+    @SuppressLint("MissingPermission") // checked right there
     private fun startVideo() {
-        // Encoders want sizes in multiples of 16; the few pixels lost stretch the frame by under 1%.
-        val w = glView.width and 15.inv()
-        val h = glView.height and 15.inv()
-        val audio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        var uri: Uri? = null
-        var file: ParcelFileDescriptor? = null
-        val rec = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
-        try {
-            uri = newMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "MP4", "video/mp4")
-            file = checkNotNull(contentResolver.openFileDescriptor(uri, "w"))
-            rec.apply {
-                if (audio) setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
-                setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setOutputFile(file.fileDescriptor)
-                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                setVideoSize(w, h)
-                setVideoFrameRate(30)
-                setVideoEncodingBitRate(16_000_000)
-                if (audio) {
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioSamplingRate(48_000)
-                    setAudioEncodingBitRate(192_000)
-                }
-                setOrientationHint(deviceDegrees)
-                prepare()
-                start()
+        val vc = videoCapture ?: return
+        val id = newId()
+        val file = original(id, "mp4")
+        val rec = recipe
+        val pending = vc.output.prepareRecording(this, FileOutputOptions.Builder(file).build())
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) pending.withAudioEnabled()
+        activeRec = pending.start(mainExecutor) { e ->
+            if (e !is VideoRecordEvent.Finalize) return@start
+            if (e.error !in KEPT || file.length() == 0L) {
+                Log.w(TAG, "video not saved: error ${e.error}", e.cause)
+                file.delete()
+                toast(if (e.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) "Video too short, not saved" else "Video failed")
+                return@start
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "video start failed", e)
-            toast("Video failed: ${e.message}")
-            rec.release()
-            file?.close()
-            uri?.let { contentResolver.delete(it, null, null) }
-            return
+            pendingMarker(id).writeText(rec.toJson().toString())
+            developVideo(Uri.fromFile(file), rec, id, fallback = file)
         }
-        renderer.startRecording(rec.surface, w, h)
-        recorder = rec
-        recFile = file
-        recUri = uri
         recording = true
         glView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
     private fun stopVideo() {
-        val rec = recorder ?: return
-        val file = recFile
-        val uri = recUri ?: return
-        recorder = null
+        val r = activeRec ?: return
+        activeRec = null
         recording = false
         glView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        renderer.stopRecording {
-            val ok = runCatching { rec.stop() }.onFailure { Log.w(TAG, "video stop failed", it) }.isSuccess
-            rec.release()
-            file?.close()
-            if (!ok) {
-                contentResolver.delete(uri, null, null)
-                toast("Video too short, not saved")
-                return@stopRecording
-            }
-            worker.execute {
-                publish(uri)
-                val thumb = runCatching { contentResolver.loadThumbnail(uri, Size(240, 240), null) }.getOrNull()
-                runOnUiThread { if (thumb != null) lastShot = uri to thumb }
-            }
+        r.stop()
+    }
+
+    /** Marks a recorded clip whose develop hasn't finished; holds the recipe. */
+    private fun pendingMarker(id: String) = original(id, "pending")
+
+    /** Clips whose develop was cut short (app killed mid-way) get developed now. */
+    private fun resumePending() {
+        File(filesDir, "originals").listFiles { f -> f.extension == "pending" }?.forEach { m ->
+            val id = m.nameWithoutExtension
+            val clip = original(id, "mp4")
+            if (!clip.exists()) { m.delete(); return@forEach }
+            developVideo(Uri.fromFile(clip), Recipe.fromExif(m.readText()) ?: recipe, id, fallback = clip)
         }
     }
 
-    /** Save the recipe a photo was taken with (from its EXIF) as a new recipe. */
-    private fun importRecipe(uri: Uri) {
-        val r = runCatching {
-            contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttribute(ExifInterface.TAG_USER_COMMENT) }
-        }.getOrNull().let { Recipe.fromExif(it) }
-        if (r == null) {
-            toast("That photo has no x100 recipe in it")
-            return
+    /**
+     * Film-sim [src] into a new DCIM/X100 video (3:2, HDR tone-mapped to SDR, recipe in the MP4 metadata).
+     * If that fails, [fallback] (a clean recording) is saved as-is so no clip is lost. Main thread.
+     */
+    private fun developVideo(src: Uri, recipe: Recipe, id: String, fallback: File?) {
+        val out = File(cacheDir, "dev_$id.mp4")
+        val meta = mapOf(
+            KEY_SOFTWARE to "x100 ${recipe.name}", KEY_DESCRIPTION to "${recipe.name}: ${recipe.describe()}",
+            KEY_RECIPE to recipe.toJson().toString(), KEY_ID to id,
+        ).map { (k, v) -> MdtaMetadataEntry(k, v.toByteArray(), MdtaMetadataEntry.TYPE_INDICATOR_STRING) }
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(src))
+            .setEffects(Effects(emptyList(), listOf<Effect>(LookEffect(recipe.look(sims[recipe.sim])))))
+            .build()
+        val composition = Composition.Builder(EditedMediaItemSequence(item))
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL) // the LUTs are SDR
+            .build()
+        fun finish(file: File?, msg: String) = worker.execute {
+            val uri = file?.let {
+                runCatching { save(it, video = true) }.onFailure { e -> Log.e(TAG, "video save failed", e) }.getOrNull()
+            }
+            out.delete()
+            pendingMarker(id).delete()
+            showLast(uri)
+            runOnUiThread { developing--; toast(if (file != null && uri == null) "Video save failed" else msg) }
         }
-        val copy = r.copy(id = System.currentTimeMillis())
-        recipes = recipes + copy
-        selectRecipe(copy)
-        toast("Saved ${copy.name}")
+        developing++
+        Transformer.Builder(this)
+            .setMuxerFactory(InAppMp4Muxer.Factory { it.addAll(meta) })
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(c: Composition, r: ExportResult) = finish(out, "Video saved with ${recipe.name}")
+
+                override fun onError(c: Composition, r: ExportResult, e: ExportException) {
+                    Log.e(TAG, "video develop failed", e)
+                    finish(fallback, if (fallback != null) "Film sim failed: saved the original" else "Couldn't develop that video")
+                }
+            })
+            .build()
+            .start(composition, out.path)
+    }
+
+    /** x100's metadata from an MP4 (key -> value), or empty. Blocking. */
+    private fun videoMeta(uri: Uri): Map<String, String> = runCatching {
+        MetadataRetriever.Builder(this, MediaItem.fromUri(uri)).build().use { r ->
+            val groups = r.retrieveTrackGroups().get()
+            buildMap {
+                for (g in 0 until groups.length) {
+                    val m = groups[g].getFormat(0).metadata ?: continue
+                    for (i in 0 until m.length()) (m[i] as? MdtaMetadataEntry)?.let { put(it.key, String(it.value)) }
+                }
+            }
+        }
+    }.onFailure { Log.w(TAG, "no metadata from $uri", it) }.getOrDefault(emptyMap())
+
+    /** Save the recipe a photo or video was made with (from its metadata) as a new recipe. */
+    private fun importRecipe(uri: Uri) = worker.execute {
+        val json = if (isVideo(uri)) videoMeta(uri)[KEY_RECIPE] else runCatching {
+            contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttribute(ExifInterface.TAG_USER_COMMENT) }
+        }.getOrNull()
+        val r = Recipe.fromExif(json)
+        runOnUiThread {
+            if (r == null) return@runOnUiThread toast("That has no x100 recipe in it")
+            val copy = r.copy(id = System.currentTimeMillis())
+            recipes = recipes + copy
+            selectRecipe(copy)
+            toast("Saved ${copy.name}")
+        }
     }
 
     private fun openShot(uri: Uri) {
@@ -735,11 +859,12 @@ class MainActivity : ComponentActivity() {
         BackHandler(editing != null && !qOpen) { closeEdit() }
         BackHandler(roll != null) { roll = null }
         BackHandler(qOpen) { qOpen = false }
+        BackHandler(reordering) { reordering = false }
         Box(Modifier.fillMaxSize().background(Ink.Body).systemBarsPadding()) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Control(MODE_NAMES.getValue(mode), selected = mode != ExtensionMode.NONE) {
-                        if (recording) return@Control
+                    if (video) Spacer(Modifier.size(48.dp)) // extension modes are photo-only
+                    else Control(MODE_NAMES.getValue(mode), selected = mode != ExtensionMode.NONE) {
                         mode = modes[(modes.indexOf(mode) + 1) % modes.size]
                         bindCamera()
                     }
@@ -767,7 +892,7 @@ class MainActivity : ComponentActivity() {
                 RecipeStrip(recipes, recipeId, ::selectRecipe)
                 // Thumb row: everything used while shooting sits right above the shutter.
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Control("Edit") { if (!recording) pickEdit.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                    Control("Edit") { if (!recording) pickEdit.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
                     Row {
                         Control("Photo", selected = !video) { chooseVideo(false) }
                         Control("Video", selected = video) { chooseVideo(true) }
@@ -796,9 +921,20 @@ class MainActivity : ComponentActivity() {
                 QPanel(
                     r, settings(sims.keys.sorted().ifEmpty { listOf(r.sim) }), qSetting, { qSetting = it }, ::editRecipe,
                     canDelete = recipes.size > 1, onRename = { naming = r }, onDuplicate = ::duplicateRecipe,
-                    onImport = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    onDelete = { deleting = true }, onDone = { qOpen = false },
+                    onImport = { pickShot.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    onDelete = { deleting = true }, onReorder = { reordering = true }, onDone = { qOpen = false },
                 )
+            }
+
+            AnimatedVisibility(reordering, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).clickable(onClickLabel = "Close") { reordering = false })
+            }
+            AnimatedVisibility(
+                reordering, Modifier.align(Alignment.TopEnd),
+                enter = slideInHorizontally(tween(300, easing = ENTER)) { it },
+                exit = slideOutHorizontally(tween(200, easing = EXIT)) { it },
+            ) {
+                ReorderPanel(recipes, recipeId, ::moveRecipe, { reordering = false }, Modifier.fillMaxWidth(0.85f))
             }
         }
 
@@ -860,7 +996,8 @@ class MainActivity : ComponentActivity() {
             } ?: Text("Developing…", style = Type.label)
         }
         if (e.stacked) Text(
-            "This photo was taken before x100 kept originals, so the recipe goes on top of its old look.",
+            if (e.video) "This video has no clean original, so the recipe goes on top of its old look."
+            else "This photo was taken before x100 kept originals, so the recipe goes on top of its old look.",
             style = Type.label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         RecipeStrip(recipes, recipeId, ::selectRecipe)
@@ -887,7 +1024,7 @@ class MainActivity : ComponentActivity() {
             Control("Close") { roll = null }
             Text("${pager.currentPage + 1} / ${shots.size}", style = Type.label)
             if (s.video) Control("Play") { openShot(s.uri) }
-            else Control("Edit", color = Ink.Brass) { roll = null; worker.execute { loadEdit(s.uri) } }
+            Control("Edit", color = Ink.Brass) { roll = null; worker.execute { loadEdit(s.uri) } }
             Control("Share") { share(s) }
         }
     }
@@ -896,7 +1033,7 @@ class MainActivity : ComponentActivity() {
     private fun RollPage(s: Shot) {
         val page by produceState<Pair<Bitmap, String?>?>(null, s.uri) {
             value = withContext(Dispatchers.IO) {
-                runCatching { contentResolver.loadThumbnail(s.uri, Size(1600, 1600), null) to if (s.video) "Video" else recipeOf(s.uri) }
+                runCatching { contentResolver.loadThumbnail(s.uri, Size(1600, 1600), null) to if (s.video) videoMeta(s.uri)[KEY_SOFTWARE]?.removePrefix("x100 ") ?: "Video" else recipeOf(s.uri) }
                     .onFailure { Log.w(TAG, "could not load ${s.uri}", it) }.getOrNull()
             }
         }

@@ -1,5 +1,8 @@
+@file:OptIn(UnstableApi::class)
+
 package com.vedanth.x100
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
@@ -12,8 +15,14 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
+import androidx.annotation.OptIn
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceRequest
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BaseGlShaderProgram
+import androidx.media3.effect.GlEffect
+import androidx.media3.effect.GlShaderProgram
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -219,10 +228,6 @@ class PreviewRenderer(
     private var fboTex = 0
     private val stMatrix = FloatArray(16)
     private var frame = 0
-    private var rec: android.opengl.EGLSurface? = null // video encoder input, drawn after the screen
-    private var recDisplay = EGL14.EGL_NO_DISPLAY
-    private var recW = 0
-    private var recH = 0
 
     val surfaceProvider = Preview.SurfaceProvider { req ->
         req.setTransformationInfoListener({ it.run() }) { info ->
@@ -233,35 +238,6 @@ class PreviewRenderer(
         }
         pending.getAndSet(req)?.willNotProvideSurface()
         view.requestRender()
-    }
-
-    /**
-     * Also draw every frame into [surface] (a video encoder's input) at [w]x[h]. Needs the recordable
-     * EGL config from [recordableConfig].
-     */
-    fun startRecording(surface: Surface, w: Int, h: Int) = view.queueEvent {
-        val d = EGL14.eglGetCurrentDisplay()
-        val ctx = EGL14.eglGetCurrentContext()
-        val id = IntArray(1)
-        EGL14.eglQueryContext(d, ctx, EGL14.EGL_CONFIG_ID, id, 0)
-        val cfg = arrayOfNulls<android.opengl.EGLConfig>(1)
-        EGL14.eglChooseConfig(d, intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE), 0, cfg, 0, 1, IntArray(1), 0)
-        val s = EGL14.eglCreateWindowSurface(d, cfg[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
-        if (s == null || s == EGL14.EGL_NO_SURFACE) {
-            android.util.Log.e("x100", "encoder surface failed: EGL error ${EGL14.eglGetError()}")
-            return@queueEvent
-        }
-        rec = s
-        recDisplay = d
-        recW = w
-        recH = h
-    }
-
-    /** Stop feeding the encoder, then run [done] on the main thread (safe to stop the recorder there). */
-    fun stopRecording(done: () -> Unit) = view.queueEvent {
-        rec?.let { EGL14.eglDestroySurface(recDisplay, it) }
-        rec = null
-        main.post(done)
     }
 
     /** Redraw now (e.g. a recipe setting changed while the camera is idle). */
@@ -316,22 +292,11 @@ class PreviewRenderer(
         val lt = look.lut?.let { lutTex.getOrPut(it) { uploadLut(it) } } ?: 0
         val seed = ((frame++ * 7919) % 997).toFloat()
         // Some camera drivers already mirror selfie frames. SurfaceTexture matrices carry a y-flip (det < 0), so an
-        // extra x-flip shows up as det > 0. The screen ends up mirrored for selfies; the recording never is.
+        // extra x-flip shows up as det > 0. The screen ends up mirrored for selfies.
         val flipped = stMatrix[0] * stMatrix[5] - stMatrix[4] * stMatrix[1] > 0
         program!!.draw(GL_TEXTURE_2D, fboTex, IDENTITY, if (mirror != flipped) MIRRORED else CORNERS) {
             setLook(look, lt, viewW, viewH, seed)
         }
-
-        val r = rec ?: return
-        val d = EGL14.eglGetCurrentDisplay()
-        val draw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
-        val read = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
-        val ctx = EGL14.eglGetCurrentContext()
-        if (!EGL14.eglMakeCurrent(d, r, r, ctx)) return
-        glViewport(0, 0, recW, recH)
-        program!!.draw(GL_TEXTURE_2D, fboTex, IDENTITY, if (flipped) MIRRORED else CORNERS) { setLook(look, lt, viewW, viewH, seed) }
-        EGL14.eglSwapBuffers(d, r)
-        EGL14.eglMakeCurrent(d, draw, read, ctx)
     }
 
     private fun attach(req: SurfaceRequest) {
@@ -386,18 +351,48 @@ class PreviewRenderer(
     }
 }
 
-/** GLSurfaceView config that a video encoder's surface can also use (EGL_RECORDABLE_ANDROID). */
-val recordableConfig = GLSurfaceView.EGLConfigChooser { egl, display ->
-    fun pick(vararg extra: Int): javax.microedition.khronos.egl.EGLConfig? {
-        val attribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, *extra, EGL14.EGL_NONE,
-        )
-        val out = arrayOfNulls<javax.microedition.khronos.egl.EGLConfig>(1)
-        val n = IntArray(1)
-        return if (egl.eglChooseConfig(display, attribs, out, 1, n) && n[0] > 0) out[0] else null
+/** The look as a Media3 video effect: same shader as the viewfinder and stills, plus the photos' 3:2 crop. */
+class LookEffect(private val look: Look) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShader(look)
+}
+
+/** Runs on Media3's GL thread (ES 3.0 context, upright SDR frames). */
+private class LookShader(private val look: Look) : BaseGlShaderProgram(false, 1) {
+    private val program = Program(FRAG_LOOK)
+    private val lut = look.lut?.let(::uploadLut) ?: 0
+    private var w = 1
+    private var h = 1
+    private var coords = CORNERS
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        w = inputWidth
+        h = inputHeight
+        val (cw, ch) = crop32(w, h)
+        val sx = cw.toFloat() / w
+        val sy = ch.toFloat() / h
+        coords = FloatArray(8) { 0.5f + (CORNERS[it] - 0.5f) * if (it % 2 == 0) sx else sy }
+        return Size(cw, ch)
     }
-    checkNotNull(pick(EGLExt.EGL_RECORDABLE_ANDROID, 1) ?: pick()) { "no EGL config" }
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        val mips = look.clarity != 0f // clarity blurs from the mip chain; Media3's textures have none
+        if (mips) {
+            glBindTexture(GL_TEXTURE_2D, inputTexId)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+            glGenerateMipmap(GL_TEXTURE_2D)
+        }
+        val seed = ((presentationTimeUs / 33_333 * 7919) % 997).toFloat() // new grain every frame, like the viewfinder
+        program.draw(GL_TEXTURE_2D, inputTexId, IDENTITY, coords) { setLook(look, lut, w, h, seed) }
+        if (mips) {
+            glBindTexture(GL_TEXTURE_2D, inputTexId)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        }
+    }
+
+    override fun release() {
+        super.release()
+        if (lut != 0) glDeleteTextures(1, intArrayOf(lut), 0)
+    }
 }
 
 /** Full-res stills: bitmap -> same look shader -> offscreen framebuffer -> bitmap. Call from ONE thread only. */

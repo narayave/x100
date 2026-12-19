@@ -5,6 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -179,4 +181,11 @@ fun blackbody(kelvin: Float): List<Float> {
     val g = if (t <= 66) 99.4708f * ln(t) - 161.1196f else 288.1222f * (t - 60).pow(-0.0755148f)
     val b = if (t >= 66) 255f else if (t <= 19) 0f else 138.5177f * ln(t - 10) - 305.0448f
     return listOf(r, g, b).map { (it / 255f).coerceIn(0.01f, 1f) }
+}
+
+/** The 3:2 (long:short) center crop of a [w]x[h] frame, same orientation, even sizes so video encoders take it. */
+fun crop32(w: Int, h: Int): Pair<Int, Int> {
+    val long = min(max(w, h), min(w, h) * 3 / 2) and 1.inv()
+    val short = min(min(w, h), max(w, h) * 2 / 3) and 1.inv()
+    return if (w >= h) long to short else short to long
 }

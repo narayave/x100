@@ -30,4 +30,13 @@ class RecipeTest {
         assert(warm[0] > warm[2]) { "8000K should push red over blue: ${warm.toList()}" }
         assert(cool[2] > cool[0]) { "3200K should push blue over red: ${cool.toList()}" }
     }
+
+    // Photos and videos share this crop; video encoders reject odd sizes.
+    @Test
+    fun crop32KeepsOrientationAndEvenSizes() {
+        org.junit.Assert.assertEquals(4000 to 2666, crop32(4000, 3000))   // 4:3 photo
+        org.junit.Assert.assertEquals(1920 to 2880, crop32(2160, 2880))   // portrait 4:3 clip
+        org.junit.Assert.assertEquals(3240 to 2160, crop32(3840, 2160))   // 16:9 clip loses the sides
+        org.junit.Assert.assertEquals(1080 to 720, crop32(1081, 721))     // odd input -> even output
+    }
 }

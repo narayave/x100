@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -225,7 +230,7 @@ fun Choices(values: List<String>, index: Int, onChange: (Int) -> Unit) {
 fun QPanel(
     recipe: Recipe, settings: List<Setting>, selected: Int, onSelect: (Int) -> Unit, onChange: (Recipe) -> Unit,
     canDelete: Boolean, onRename: () -> Unit, onDuplicate: () -> Unit, onImport: () -> Unit, onDelete: () -> Unit,
-    onDone: () -> Unit,
+    onReorder: () -> Unit, onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().background(Ink.Plate).padding(horizontal = 16.dp)) {
@@ -234,6 +239,7 @@ fun QPanel(
                 recipe.name, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).clickable(onClickLabel = "Rename", onClick = onRename),
             )
+            Control("Reorder", onClick = onReorder)
             Control("Done", color = Ink.Brass, onClick = onDone)
         }
         Spacer(Modifier.height(8.dp))
@@ -326,6 +332,74 @@ fun RecipeStrip(recipes: List<Recipe>, currentId: Long, onSelect: (Recipe) -> Un
                     maxLines = 1,
                     modifier = Modifier.height(48.dp).clickable(role = Role.Tab) { onSelect(r) }.wrapContentHeight().padding(horizontal = 14.dp),
                 )
+            }
+        }
+    }
+}
+
+private val ROW = 56.dp
+
+/** Every recipe in strip order. Hold one, then drag it up or down; [onMove] fires at each slot it passes. */
+@Composable
+fun ReorderPanel(
+    recipes: List<Recipe>, currentId: Long, onMove: (from: Int, to: Int) -> Unit, onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val rowPx = with(LocalDensity.current) { ROW.toPx() }
+    val list by rememberUpdatedState(recipes)
+    val move by rememberUpdatedState(onMove)
+    var held by remember { mutableStateOf<Long?>(null) }
+    var offset by remember { mutableFloatStateOf(0f) } // how far the held row is from its slot, px
+    Column(modifier.fillMaxHeight().background(Ink.Plate).padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Recipe order", style = Type.title, modifier = Modifier.weight(1f))
+            Control("Done", color = Ink.Brass, onClick = onDone)
+        }
+        Text("Hold a recipe, then drag it", style = Type.label, modifier = Modifier.padding(bottom = 8.dp))
+        // The gesture lives on the list, not the rows: rows move under the finger while it drags.
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { p ->
+                        held = list.getOrNull((p.y / rowPx).toInt())?.id
+                        offset = 0f
+                        if (held != null) tick(view)
+                    },
+                    onDragEnd = { held = null },
+                    onDragCancel = { held = null },
+                ) { change, d ->
+                    val id = held ?: return@detectDragGesturesAfterLongPress
+                    change.consume()
+                    offset += d.y
+                    val from = list.indexOfFirst { it.id == id }
+                    val to = (from + (offset / rowPx).roundToInt()).coerceIn(0, list.lastIndex)
+                    if (to != from) {
+                        move(from, to)
+                        offset -= (to - from) * rowPx
+                        tick(view)
+                    }
+                }
+            },
+        ) {
+            recipes.forEach { r ->
+                key(r.id) {
+                    val on = r.id == held
+                    Row(
+                        Modifier.fillMaxWidth().height(ROW).zIndex(if (on) 1f else 0f)
+                            .graphicsLayer { translationY = if (on) offset else 0f }
+                            .background(if (on) Ink.Raised else Ink.Plate)
+                            .drawBehind { drawLine(Ink.Hairline, Offset(0f, size.height), Offset(size.width, size.height), 1f) }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            r.name, style = Type.control.copy(color = if (r.id == currentId) Ink.Brass else Ink.Engraving),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        Text("≡", style = Type.value.copy(color = Ink.Silver))
+                    }
+                }
             }
         }
     }

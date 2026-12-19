@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
-        android:label="X100"
+        android:label="${appLabel}"
         android:largeHeap="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
