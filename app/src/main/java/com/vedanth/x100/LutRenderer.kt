@@ -105,6 +105,7 @@ void main() {
 
 private val QUAD = floatBuffer(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
 private val CORNERS = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+private val MIRRORED = floatArrayOf(1f, 0f, 0f, 0f, 1f, 1f, 0f, 1f)
 private val IDENTITY = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
 
 private fun floatBuffer(a: FloatArray): FloatBuffer =
@@ -199,6 +200,7 @@ class PreviewRenderer(
     @Volatile var look: Look = Look.NONE
     @Volatile private var rotation = 0
     @Volatile private var cameraTransform = false
+    @Volatile private var mirror = false // CameraX: the screen should show a mirror image (selfie camera)
     private val pending = AtomicReference<SurfaceRequest?>()
     private val main = Handler(Looper.getMainLooper())
 
@@ -217,15 +219,49 @@ class PreviewRenderer(
     private var fboTex = 0
     private val stMatrix = FloatArray(16)
     private var frame = 0
+    private var rec: android.opengl.EGLSurface? = null // video encoder input, drawn after the screen
+    private var recDisplay = EGL14.EGL_NO_DISPLAY
+    private var recW = 0
+    private var recH = 0
 
     val surfaceProvider = Preview.SurfaceProvider { req ->
         req.setTransformationInfoListener({ it.run() }) { info ->
             rotation = info.rotationDegrees
             cameraTransform = info.hasCameraTransform()
+            mirror = info.isMirroring
             view.requestRender()
         }
         pending.getAndSet(req)?.willNotProvideSurface()
         view.requestRender()
+    }
+
+    /**
+     * Also draw every frame into [surface] (a video encoder's input) at [w]x[h]. Needs the recordable
+     * EGL config from [recordableConfig].
+     */
+    fun startRecording(surface: Surface, w: Int, h: Int) = view.queueEvent {
+        val d = EGL14.eglGetCurrentDisplay()
+        val ctx = EGL14.eglGetCurrentContext()
+        val id = IntArray(1)
+        EGL14.eglQueryContext(d, ctx, EGL14.EGL_CONFIG_ID, id, 0)
+        val cfg = arrayOfNulls<android.opengl.EGLConfig>(1)
+        EGL14.eglChooseConfig(d, intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE), 0, cfg, 0, 1, IntArray(1), 0)
+        val s = EGL14.eglCreateWindowSurface(d, cfg[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+        if (s == null || s == EGL14.EGL_NO_SURFACE) {
+            android.util.Log.e("x100", "encoder surface failed: EGL error ${EGL14.eglGetError()}")
+            return@queueEvent
+        }
+        rec = s
+        recDisplay = d
+        recW = w
+        recH = h
+    }
+
+    /** Stop feeding the encoder, then run [done] on the main thread (safe to stop the recorder there). */
+    fun stopRecording(done: () -> Unit) = view.queueEvent {
+        rec?.let { EGL14.eglDestroySurface(recDisplay, it) }
+        rec = null
+        main.post(done)
     }
 
     /** Redraw now (e.g. a recipe setting changed while the camera is idle). */
@@ -278,9 +314,24 @@ class PreviewRenderer(
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, viewW, viewH)
         val lt = look.lut?.let { lutTex.getOrPut(it) { uploadLut(it) } } ?: 0
-        program!!.draw(GL_TEXTURE_2D, fboTex, IDENTITY, CORNERS) {
-            setLook(look, lt, viewW, viewH, ((frame++ * 7919) % 997).toFloat())
+        val seed = ((frame++ * 7919) % 997).toFloat()
+        // Some camera drivers already mirror selfie frames. SurfaceTexture matrices carry a y-flip (det < 0), so an
+        // extra x-flip shows up as det > 0. The screen ends up mirrored for selfies; the recording never is.
+        val flipped = stMatrix[0] * stMatrix[5] - stMatrix[4] * stMatrix[1] > 0
+        program!!.draw(GL_TEXTURE_2D, fboTex, IDENTITY, if (mirror != flipped) MIRRORED else CORNERS) {
+            setLook(look, lt, viewW, viewH, seed)
         }
+
+        val r = rec ?: return
+        val d = EGL14.eglGetCurrentDisplay()
+        val draw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        val read = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
+        val ctx = EGL14.eglGetCurrentContext()
+        if (!EGL14.eglMakeCurrent(d, r, r, ctx)) return
+        glViewport(0, 0, recW, recH)
+        program!!.draw(GL_TEXTURE_2D, fboTex, IDENTITY, if (flipped) MIRRORED else CORNERS) { setLook(look, lt, viewW, viewH, seed) }
+        EGL14.eglSwapBuffers(d, r)
+        EGL14.eglMakeCurrent(d, draw, read, ctx)
     }
 
     private fun attach(req: SurfaceRequest) {
@@ -333,6 +384,20 @@ class PreviewRenderer(
         }
         return out
     }
+}
+
+/** GLSurfaceView config that a video encoder's surface can also use (EGL_RECORDABLE_ANDROID). */
+val recordableConfig = GLSurfaceView.EGLConfigChooser { egl, display ->
+    fun pick(vararg extra: Int): javax.microedition.khronos.egl.EGLConfig? {
+        val attribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, *extra, EGL14.EGL_NONE,
+        )
+        val out = arrayOfNulls<javax.microedition.khronos.egl.EGLConfig>(1)
+        val n = IntArray(1)
+        return if (egl.eglChooseConfig(display, attribs, out, 1, n) && n[0] > 0) out[0] else null
+    }
+    checkNotNull(pick(EGLExt.EGL_RECORDABLE_ANDROID, 1) ?: pick()) { "no EGL config" }
 }
 
 /** Full-res stills: bitmap -> same look shader -> offscreen framebuffer -> bitmap. Call from ONE thread only. */

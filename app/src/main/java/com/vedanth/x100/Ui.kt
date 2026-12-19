@@ -1,6 +1,7 @@
 package com.vedanth.x100
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
@@ -58,6 +60,7 @@ object Ink {
     val Raised = Color(0xFF262421)    // selected tile
     val Hairline = Color(0xFF3A3834)
     val Brass = Color(0xFFD4AE63)
+    val Record = Color(0xFFD5432F)    // video only
 }
 
 val Barlow = FontFamily(Font(R.font.barlow_regular, FontWeight.Normal), Font(R.font.barlow_medium, FontWeight.Medium))
@@ -221,7 +224,8 @@ fun Choices(values: List<String>, index: Int, onChange: (Int) -> Unit) {
 @Composable
 fun QPanel(
     recipe: Recipe, settings: List<Setting>, selected: Int, onSelect: (Int) -> Unit, onChange: (Recipe) -> Unit,
-    canDelete: Boolean, onRename: () -> Unit, onDuplicate: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit,
+    canDelete: Boolean, onRename: () -> Unit, onDuplicate: () -> Unit, onImport: () -> Unit, onDelete: () -> Unit,
+    onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().background(Ink.Plate).padding(horizontal = 16.dp)) {
@@ -267,7 +271,8 @@ fun QPanel(
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.Start) {
             Control("Rename", onClick = onRename)
-            Control("Duplicate", onClick = onDuplicate)
+            Control("Save as new", onClick = onDuplicate)
+            Control("From photo", onClick = onImport)
             if (canDelete) Control("Delete", onClick = onDelete)
         }
     }
@@ -326,15 +331,20 @@ fun RecipeStrip(recipes: List<Recipe>, currentId: Long, onSelect: (Recipe) -> Un
     }
 }
 
-/** Shutter release: dips under the finger like a real button. */
+/** Shutter release: dips under the finger like a real button. Red for video; a square stops recording. */
 @Composable
-fun Shutter(onClick: () -> Unit) {
+fun Shutter(video: Boolean, recording: Boolean, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val k by animateFloatAsState(if (pressed) 0.9f else 1f, label = "shutter")
+    val inner by animateDpAsState(if (recording) 28.dp else 64.dp, label = "record")
+    val label = if (recording) "Stop recording" else if (video) "Start recording" else "Take photo"
     Box(
-        Modifier.size(76.dp).scale(k).border(2.dp, Ink.Engraving, CircleShape).padding(6.dp)
-            .background(Ink.Engraving, CircleShape)
-            .clickable(source, indication = null, role = Role.Button, onClickLabel = "Take photo", onClick = onClick),
-    )
+        Modifier.size(76.dp).scale(k).border(2.dp, Ink.Engraving, CircleShape)
+            .clickable(source, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val shape = if (recording) RoundedCornerShape(4.dp) else CircleShape
+        Box(Modifier.size(inner).background(if (video) Ink.Record else Ink.Engraving, shape))
+    }
 }

@@ -7,10 +7,25 @@ color, color chrome, FX blue, grain, sharpness, clarity), 35/50/70mm framing, 3:
 ## Recipes
 
 Tap **Q** for the Fuji-style quick menu: every setting of the current recipe in a grid, edited live on the
-viewfinder. Edits save automatically; Duplicate to branch a recipe, Rename, Delete. Recipes are stored on the phone
-(SharedPreferences JSON). The app starts with 8 X-Trans V recipes from fujixweekly.com (`PRESETS` in `Recipe.kt`).
+viewfinder. Edits save automatically; Save as new to branch a recipe, Rename, Delete. Recipes are stored on the phone
+(SharedPreferences JSON). The app starts with 8 X-Trans V recipes plus plain Portra 400 from fujixweekly.com (`PRESETS` in `Recipe.kt`).
 Dynamic range and noise reduction are skipped: Samsung's processing has already done both before we see the photo.
-Photos save to `DCIM/X100/DSCFnnnn.JPG`.
+Photos save to `DCIM/X100/DSCFnnnn.JPG`. Each photo carries its recipe in EXIF: readable settings in
+ImageDescription, JSON in UserComment. **From photo** in the Q menu reads that back into a new saved recipe.
+
+**Edit** (above the thumbnail) opens any photo on the phone, shows it with the current recipe, and saves a
+re-developed copy. Shots taken from now on keep their untouched camera original in app storage
+(`files/originals/<ImageUniqueID>.jpg`), so re-editing never stacks looks. Older x100 photos have no original and get
+the new look on top of the old one; the editor says so.
+
+**Roll**: tap the thumbnail to swipe through everything shot with x100, newest first (recipe name on each photo).
+Edit, Share or tap to open it in the phone's gallery for zoom/delete. It lists only files this app created (no storage
+permission), so an uninstall + reinstall hides older shots from the roll; they stay in the gallery.
+
+**Selfie** switches to the front camera: the viewfinder is mirrored, saved photos and videos are not.
+
+**Video** (above the shutter) records the viewfinder's look, upright, as `DSCFnnnn.MP4` (H.264, ~1080p, 30fps, AAC). The
+look pass is drawn a second time into a MediaRecorder surface. Video files don't carry the recipe.
 
 ## Build the APK
 
@@ -38,6 +53,9 @@ Rebuilds on the same Mac keep the same debug key, so updates install over the ol
 |---|---|
 | Classic Chrome | G'MIC "Fuji XTrans III Classic Chrome" (gmic.eu/color_presets) |
 | Classic Neg | abpy/FujifilmCameraProfiles `provia conversion luts/Provia to Classic Neg sRGB.cube` (CC-BY-NC-SA 4.0) |
+| Nostalgic Neg | same, `Provia to Nostalgic Neg sRGB.cube` |
+| Bleach Bypass | same, `Provia to Bleach Bypass sRGB.cube` (Fuji's Eterna Bleach Bypass) |
+| Portra 400 | G'MIC "Kodak Portra 400" (`color_presets/negative_new/clut/kodak_portra_400.zip`, Pat David's film emulations) |
 
 Compare candidates on real phone photos:
 

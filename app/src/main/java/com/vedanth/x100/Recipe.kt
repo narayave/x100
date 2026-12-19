@@ -10,6 +10,7 @@ import kotlin.math.roundToInt
 
 const val CC = "Classic Chrome"
 const val CN = "Classic Neg" // must match the .cube file names in assets/luts
+const val PORTRA = "Portra 400"
 
 /** A Fuji-style recipe: film sim + in-camera settings, on Fuji's own scales. */
 data class Recipe(
@@ -43,10 +44,22 @@ data class Recipe(
             o.optInt("sharpness"), o.optInt("clarity"), o.optInt("strength", 100),
         )
 
+        /** Reads back what [toExif] wrote, or null if this isn't an x100 photo. */
+        fun fromExif(s: String?): Recipe? = s?.trim('\u0000', ' ')?.let { runCatching { fromJson(JSONObject(it)) }.getOrNull() }
+
         fun listToJson(list: List<Recipe>) = JSONArray(list.map { it.toJson() }).toString()
         fun listFromJson(s: String): List<Recipe> = JSONArray(s).let { a -> List(a.length()) { fromJson(a.getJSONObject(it)) } }
     }
 }
+
+/** The whole recipe as JSON, for the photo's EXIF UserComment. EXIF strings are ASCII, so escape the rest. */
+fun Recipe.toExif(): String = buildString {
+    for (c in toJson().toString()) if (c.code < 128) append(c) else append("\\u%04x".format(c.code))
+}
+
+/** Human-readable settings, X Weekly style, for the photo's EXIF ImageDescription. */
+fun Recipe.describe(): String =
+    settings(listOf(sim)).joinToString("; ") { "${it.label}: ${it.values[it.get(this)]}" }.replace('−', '-').replace("  ", " ")
 
 private const val DAYLIGHT = 1
 
@@ -60,6 +73,7 @@ val PRESETS = listOf(
     Recipe(6, "Superia Xtra 400", CN, 0, 3, -5, 0f, -1f, 4, 0, 1, 2, false, -1, -2),
     Recipe(7, "Fujicolor Superia 1600", CN, DAYLIGHT, 3, 1, 0f, 2f, -3, 2, 1, 2, true, -1, -4),
     Recipe(8, "Reggie's Superia", CN, 0, 1, -3, -2f, -1f, 1, 2, 2, 2, true, -2, 0),
+    Recipe(9, "Portra 400", PORTRA, grain = 1), // the film itself, no Fuji recipe on top
 )
 
 // ---- Settings: every setting is an ordered list of values, so one dial edits any of them ----------------
