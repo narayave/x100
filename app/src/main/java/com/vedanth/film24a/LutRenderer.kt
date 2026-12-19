@@ -1,6 +1,6 @@
 @file:OptIn(UnstableApi::class)
 
-package com.vedanth.x100
+package com.vedanth.film24a
 
 import android.content.Context
 import android.graphics.Bitmap

@@ -1,4 +1,4 @@
-package com.vedanth.x100
+package com.vedanth.film24a
 
 /** A 3D LUT from a .cube file. [data] is RGB triplets, red index fastest (same order glTexImage3D wants). */
 class CubeLut(val name: String, val size: Int, val data: FloatArray) {

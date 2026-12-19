@@ -1,4 +1,4 @@
-package com.vedanth.x100
+package com.vedanth.film24a
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.animateDpAsState
@@ -55,7 +55,7 @@ import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// ---- Tokens: an X100 top plate. Black body, engraved warm-white markings, silver secondary, one brass accent. ----
+// ---- Tokens: a rangefinder top plate. Black body, engraved warm-white markings, silver secondary, one brass accent. ----
 
 object Ink {
     val Body = Color(0xFF000000)
@@ -82,7 +82,7 @@ object Type {
 }
 
 @Composable
-fun X100Theme(content: @Composable () -> Unit) = MaterialTheme(
+fun AppTheme(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = darkColorScheme(
         primary = Ink.Brass, onPrimary = Ink.Body, background = Ink.Body, onBackground = Ink.Engraving,
         surface = Ink.Plate, onSurface = Ink.Engraving, surfaceContainerHigh = Ink.Plate,

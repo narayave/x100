@@ -1,6 +1,6 @@
 @file:OptIn(UnstableApi::class)
 
-package com.vedanth.x100
+package com.vedanth.film24a
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -124,7 +124,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val TAG = "x100"
+private const val TAG = "24a"
 // Calibration knob: 35mm-equivalent focal length of the phone's main lens (most Galaxy S main cameras are 23-24mm).
 private const val MAIN_LENS_MM = 24f
 // Calibration knob: zoom ratio at which the back camera switches to its telephoto lens (3x = 72mm on the S25).
@@ -157,11 +157,12 @@ private val EXIF_TAGS = listOf(
 )
 
 private const val EDIT_PREVIEW_PX = 1600
-// MP4 metadata (mdta keys) on x100 videos. The quicktime ones are what other apps show.
+// MP4 metadata (mdta keys) on 24A videos. The quicktime ones are what other apps show.
 private const val KEY_SOFTWARE = "com.apple.quicktime.software"
 private const val KEY_DESCRIPTION = "com.apple.quicktime.description"
-private const val KEY_RECIPE = "com.vedanth.x100.recipe" // JSON, read back by "From photo"
-private const val KEY_ID = "com.vedanth.x100.id"         // finds the clean original for later edits
+private const val KEY_RECIPE = "com.vedanth.film24a.recipe" // JSON, read back by "From photo"
+private const val KEY_RECIPE_X100 = "com.vedanth.x100.recipe" // videos from the app's X100 days
+private const val KEY_ID = "com.vedanth.film24a.id"         // finds the clean original for later edits
 // Recorder outcomes that still leave a playable file.
 private val KEPT = setOf(
     VideoRecordEvent.Finalize.ERROR_NONE, VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
@@ -173,7 +174,7 @@ private var resumedPending = false // once per process, not per activity
 /** A photo or video open in the editor. [src] is the untouched original; [stacked] means we only had the developed copy. */
 private class Edit(val src: Uri, val id: String, val stacked: Boolean, val focalMm: Int?, val video: Boolean)
 
-/** One photo or video in DCIM/X100. */
+/** One photo or video in DCIM/24A. */
 private class Shot(val uri: Uri, val video: Boolean)
 
 class MainActivity : ComponentActivity() {
@@ -181,7 +182,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var renderer: PreviewRenderer
     private val still = StillProcessor()
     private val worker = Executors.newSingleThreadExecutor() // LUT loading + developing, in order
-    private val prefs by lazy { getSharedPreferences("x100", MODE_PRIVATE) }
+    private val prefs by lazy { getSharedPreferences("24a", MODE_PRIVATE) }
 
     private var provider: ProcessCameraProvider? = null
     private var extensions: ExtensionsManager? = null
@@ -276,7 +277,7 @@ class MainActivity : ComponentActivity() {
         worker.execute { Log.i(TAG, "GL max texture size: ${still.ready().maxTextureSize}") }
 
         val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-            if (ok) startCamera() else toast("X100 needs the camera permission")
+            if (ok) startCamera() else toast("24A needs the camera permission")
         }
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
         else askCamera.launch(Manifest.permission.CAMERA)
@@ -518,13 +519,13 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { lastShot = uri to thumb }
     }
 
-    /** Every photo and video in DCIM/X100, newest first. Only sees files this app made (no storage permission). */
+    /** Every photo and video in DCIM/24A, newest first. Only sees files this app made (no storage permission). */
     private fun queryRoll(): List<Shot> =
         listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI to false, MediaStore.Video.Media.EXTERNAL_CONTENT_URI to true).flatMap { (c, video) ->
             runCatching {
                 contentResolver.query(
                     c, arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED),
-                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf("DCIM/X100/"), null,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf("DCIM/24A/"), null,
                 )?.use { cur -> buildList { while (cur.moveToNext()) add(Triple(Shot(ContentUris.withAppendedId(c, cur.getLong(0)), video), cur.getLong(1), cur.getLong(0))) } }
             }.getOrNull().orEmpty()
         }.sortedWith(compareByDescending<Triple<Shot, Long, Long>> { it.second }.thenByDescending { it.third }).map { it.first }
@@ -537,10 +538,10 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { if (shots.isEmpty()) lastShot?.let { openShot(it.first) } else roll = shots }
     }.start()
 
-    /** Software is "x100 <recipe>" on our photos. */
+    /** Software is "24A <recipe>" on our photos. */
     private fun recipeOf(uri: Uri): String? = runCatching {
         contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttribute(ExifInterface.TAG_SOFTWARE) }
-    }.getOrNull()?.removePrefix("x100 ")
+    }.getOrNull()?.removePrefix("24A ")
 
     private fun share(s: Shot) = runCatching {
         val send = Intent(Intent.ACTION_SEND).setType(if (s.video) "video/mp4" else "image/jpeg")
@@ -580,7 +581,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Videos aren't copied (they're big and stay in the gallery); x100's own clips edit from their clean original.
+     * Videos aren't copied (they're big and stay in the gallery); 24A's own clips edit from their clean original.
      * The preview is the first frame. Worker thread.
      */
     private fun loadVideoEdit(uri: Uri) {
@@ -697,7 +698,7 @@ class MainActivity : ComponentActivity() {
         for (tag in EXIF_TAGS) exif.getAttribute(tag)?.let { outExif.setAttribute(tag, it) }
         focalMm?.let { outExif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, it.toString()) }
         outExif.setAttribute(ExifInterface.TAG_IMAGE_UNIQUE_ID, id) // finds the untouched original for later edits
-        outExif.setAttribute(ExifInterface.TAG_SOFTWARE, "x100 ${recipe.name}")
+        outExif.setAttribute(ExifInterface.TAG_SOFTWARE, "24A ${recipe.name}")
         outExif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, "${recipe.name}: ${recipe.describe()}")
         outExif.setAttribute(ExifInterface.TAG_USER_COMMENT, recipe.toExif()) // read back by "From photo"
         outExif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, graded.width.toString())
@@ -706,14 +707,14 @@ class MainActivity : ComponentActivity() {
         graded.recycle()
     }
 
-    /** A pending DCIM/X100/DSCFnnnn file; photos and videos share Fuji's one counter. */
+    /** A pending DCIM/24A/24A_nnnn file; photos and videos share one counter. */
     private fun newMedia(collection: Uri, ext: String, mime: String): Uri {
         val n = prefs.getInt("counter", 0) % 9999 + 1
         prefs.edit().putInt("counter", n).apply()
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "DSCF%04d.%s".format(n, ext))
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "24A_%04d.%s".format(n, ext))
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/X100")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/24A")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         return checkNotNull(contentResolver.insert(collection, values)) { "MediaStore insert failed" }
@@ -777,13 +778,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Film-sim [src] into a new DCIM/X100 video (3:2, HDR tone-mapped to SDR, recipe in the MP4 metadata).
+     * Film-sim [src] into a new DCIM/24A video (3:2, HDR tone-mapped to SDR, recipe in the MP4 metadata).
      * If that fails, [fallback] (a clean recording) is saved as-is so no clip is lost. Main thread.
      */
     private fun developVideo(src: Uri, recipe: Recipe, id: String, fallback: File?) {
         val out = File(cacheDir, "dev_$id.mp4")
         val meta = mapOf(
-            KEY_SOFTWARE to "x100 ${recipe.name}", KEY_DESCRIPTION to "${recipe.name}: ${recipe.describe()}",
+            KEY_SOFTWARE to "24A ${recipe.name}", KEY_DESCRIPTION to "${recipe.name}: ${recipe.describe()}",
             KEY_RECIPE to recipe.toJson().toString(), KEY_ID to id,
         ).map { (k, v) -> MdtaMetadataEntry(k, v.toByteArray(), MdtaMetadataEntry.TYPE_INDICATOR_STRING) }
         val item = EditedMediaItem.Builder(MediaItem.fromUri(src))
@@ -816,7 +817,7 @@ class MainActivity : ComponentActivity() {
             .start(composition, out.path)
     }
 
-    /** x100's metadata from an MP4 (key -> value), or empty. Blocking. */
+    /** 24A's metadata from an MP4 (key -> value), or empty. Blocking. */
     private fun videoMeta(uri: Uri): Map<String, String> = runCatching {
         MetadataRetriever.Builder(this, MediaItem.fromUri(uri)).build().use { r ->
             val groups = r.retrieveTrackGroups().get()
@@ -831,12 +832,12 @@ class MainActivity : ComponentActivity() {
 
     /** Save the recipe a photo or video was made with (from its metadata) as a new recipe. */
     private fun importRecipe(uri: Uri) = worker.execute {
-        val json = if (isVideo(uri)) videoMeta(uri)[KEY_RECIPE] else runCatching {
+        val json = if (isVideo(uri)) videoMeta(uri).let { it[KEY_RECIPE] ?: it[KEY_RECIPE_X100] } else runCatching {
             contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttribute(ExifInterface.TAG_USER_COMMENT) }
         }.getOrNull()
         val r = Recipe.fromExif(json)
         runOnUiThread {
-            if (r == null) return@runOnUiThread toast("That has no x100 recipe in it")
+            if (r == null) return@runOnUiThread toast("That has no 24A recipe in it")
             val copy = r.copy(id = System.currentTimeMillis())
             recipes = recipes + copy
             selectRecipe(copy)
@@ -855,7 +856,7 @@ class MainActivity : ComponentActivity() {
     // ---- UI ---------------------------------------------------------------------------------
 
     @Composable
-    private fun Ui() = X100Theme {
+    private fun Ui() = AppTheme {
         BackHandler(editing != null && !qOpen) { closeEdit() }
         BackHandler(roll != null) { roll = null }
         BackHandler(qOpen) { qOpen = false }
@@ -997,7 +998,7 @@ class MainActivity : ComponentActivity() {
         }
         if (e.stacked) Text(
             if (e.video) "This video has no clean original, so the recipe goes on top of its old look."
-            else "This photo was taken before x100 kept originals, so the recipe goes on top of its old look.",
+            else "This photo was taken before the app kept originals, so the recipe goes on top of its old look.",
             style = Type.label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         RecipeStrip(recipes, recipeId, ::selectRecipe)
@@ -1011,7 +1012,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Swipe through everything shot with x100. Tap opens it in the phone's gallery (zoom, delete). */
+    /** Swipe through everything shot with 24A. Tap opens it in the phone's gallery (zoom, delete). */
     @Composable
     private fun Roll(shots: List<Shot>) = Column(Modifier.fillMaxSize().background(Ink.Body)) {
         val pager = rememberPagerState { shots.size }
@@ -1033,7 +1034,7 @@ class MainActivity : ComponentActivity() {
     private fun RollPage(s: Shot) {
         val page by produceState<Pair<Bitmap, String?>?>(null, s.uri) {
             value = withContext(Dispatchers.IO) {
-                runCatching { contentResolver.loadThumbnail(s.uri, Size(1600, 1600), null) to if (s.video) videoMeta(s.uri)[KEY_SOFTWARE]?.removePrefix("x100 ") ?: "Video" else recipeOf(s.uri) }
+                runCatching { contentResolver.loadThumbnail(s.uri, Size(1600, 1600), null) to if (s.video) videoMeta(s.uri)[KEY_SOFTWARE]?.removePrefix("24A ") ?: "Video" else recipeOf(s.uri) }
                     .onFailure { Log.w(TAG, "could not load ${s.uri}", it) }.getOrNull()
             }
         }

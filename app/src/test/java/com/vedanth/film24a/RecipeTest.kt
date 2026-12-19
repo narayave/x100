@@ -1,4 +1,4 @@
-package com.vedanth.x100
+package com.vedanth.film24a
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

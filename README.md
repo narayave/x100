@@ -1,6 +1,7 @@
-# x100
+# 24A
 
-Personal Android camera (sideloaded, not on Play Store) that makes Galaxy photos look like Fujifilm X100VI shots:
+*Your phone, loaded with film.* Android camera (sideloaded for now, Play Store planned) that gives phone photos
+the look of a Fujifilm X100VI:
 live Classic Chrome / Classic Neg film sims with Fuji-style recipes (white balance + shift, highlight/shadow,
 color, color chrome, FX blue, grain, sharpness, clarity), 24/35/50/70mm framing, 3:2, EV dial.
 
@@ -14,16 +15,16 @@ viewfinder. Edits save automatically; Save as new to branch a recipe, Rename, De
 list from the right: hold a recipe and drag it to change its place in the strip. Recipes are stored on the phone
 (SharedPreferences JSON). The app starts with 8 X-Trans V recipes plus plain Portra 400 from fujixweekly.com (`PRESETS` in `Recipe.kt`).
 Dynamic range and noise reduction are skipped: Samsung's processing has already done both before we see the photo.
-Photos save to `DCIM/X100/DSCFnnnn.JPG`. Each photo carries its recipe in EXIF: readable settings in
+Photos save to `DCIM/24A/24A_nnnn.JPG`. Each photo carries its recipe in EXIF: readable settings in
 ImageDescription, JSON in UserComment. Videos carry the same in MP4 metadata (`com.apple.quicktime.software` /
-`description`, plus `com.vedanth.x100.recipe` JSON). **From photo** in the Q menu reads either back into a new saved recipe.
+`description`, plus `com.vedanth.film24a.recipe` JSON). **From photo** in the Q menu reads either back into a new saved recipe.
 
 **Edit** (above the thumbnail) opens any photo or video on the phone, shows it with the current recipe, and saves a
-re-developed copy (3:2, like everything x100 makes; HDR videos are tone-mapped to SDR). Shots taken from now on keep their untouched camera original in app storage
-(`files/originals/<ImageUniqueID>.jpg`), so re-editing never stacks looks. Older x100 photos have no original and get
+re-developed copy (3:2, like everything 24A makes; HDR videos are tone-mapped to SDR). Shots taken from now on keep their untouched camera original in app storage
+(`files/originals/<ImageUniqueID>.jpg`), so re-editing never stacks looks. Photos without a kept original and get
 the new look on top of the old one; the editor says so.
 
-**Roll**: tap the thumbnail to swipe through everything shot with x100, newest first (recipe name on each photo).
+**Roll**: tap the thumbnail to swipe through everything shot with 24A, newest first (recipe name on each photo).
 Edit, Share or tap to open it in the phone's gallery for zoom/delete. It lists only files this app created (no storage
 permission), so an uninstall + reinstall hides older shots from the roll; they stay in the gallery.
 
@@ -31,15 +32,23 @@ permission), so an uninstall + reinstall hides older shots from the roll; they s
 
 **Video** (above the shutter): the viewfinder shows the look, but the camera records the clean stream (up to 4K, 4:3,
 stabilized when the phone supports it) to `files/originals/<id>.mp4`. When you stop, Media3 Transformer develops it with
-the recipe into `DSCFnnnn.MP4` (the thumbnail pulses meanwhile, roughly the clip's length). The clean clip is kept, so
+the recipe into `24A_nnnn.MP4` (the thumbnail pulses meanwhile, roughly the clip's length). The clean clip is kept, so
 re-editing never stacks looks; a develop cut short by the app being killed finishes on the next launch.
+
+## Name and icon
+
+24A is the number printed on a film's edge between frames 24 and 25; the launcher icon
+(`res/drawable/ic_launcher_foreground.xml`) is that strip of film. App id `com.vedanth.film24a` (ids can't start with a
+digit). The app was called X100 up to 0.2 (`com.vedanth.x100`): 24A installs as a separate app, and **From photo** reads
+recipes back from X100 photos and videos. Film sim and preset names still use Fujifilm and Kodak names; they go before
+the Play Store, along with the non-commercial LUTs.
 
 ## Build the APK
 
 ```bash
 export JAVA_HOME=$(brew --prefix openjdk@17)
-./gradlew test dist          # -> dist/x100.apk       updates the installed X100
-./gradlew distBeta           # -> dist/x100-beta.apk  installs next to it as "X100 β" (own recipes and roll)
+./gradlew test dist          # -> dist/24a.apk       updates the installed 24A
+./gradlew distBeta           # -> dist/24a-beta.apk  installs next to it as "24A β" (own recipes and roll)
 ```
 
 Needs the Android SDK at the path in `local.properties` (`sdkmanager "platforms;android-35" "build-tools;35.0.0" platform-tools`).
@@ -48,8 +57,8 @@ Needs the Android SDK at the path in `local.properties` (`sdkmanager "platforms;
 
 1. Samsung: Settings → Security and privacy → **Auto Blocker → off** (it blocks sideloading).
 2. Either
-   - send `dist/x100.apk` to the phone (Quick Share / Drive), tap it, allow "Install unknown apps"; or
-   - USB debugging on, then `adb install -r dist/x100.apk`.
+   - send `dist/24a.apk` to the phone (Quick Share / Drive), tap it, allow "Install unknown apps"; or
+   - USB debugging on, then `adb install -r dist/24a.apk`.
 
 Rebuilds on the same Mac keep the same debug key, so updates install over the old app. Bump `versionCode` /
 `versionName` in `app/build.gradle.kts` for each release.
@@ -85,4 +94,4 @@ tools/.venv/bin/python -I tools/lut_tools.py check   # derive() self-check again
 ## Test on an emulator
 
 `sdkmanager emulator "system-images;android-35;google_apis;arm64-v8a"`, create an AVD with `hw.camera.back=virtualscene`,
-then `adb install -r dist/x100.apk`. The virtual scene is enough to check the shaders, preview rotation and saving.
+then `adb install -r dist/24a.apk`. The virtual scene is enough to check the shaders, preview rotation and saving.

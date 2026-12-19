@@ -1,4 +1,4 @@
-package com.vedanth.x100
+package com.vedanth.film24a
 
 import android.hardware.camera2.CaptureRequest
 import org.json.JSONArray
@@ -46,7 +46,7 @@ data class Recipe(
             o.optInt("sharpness"), o.optInt("clarity"), o.optInt("strength", 100),
         )
 
-        /** Reads back what [toExif] wrote, or null if this isn't an x100 photo. */
+        /** Reads back what [toExif] wrote, or null if this isn't a 24A photo. */
         fun fromExif(s: String?): Recipe? = s?.trim('\u0000', ' ')?.let { runCatching { fromJson(JSONObject(it)) }.getOrNull() }
 
         fun listToJson(list: List<Recipe>) = JSONArray(list.map { it.toJson() }).toString()

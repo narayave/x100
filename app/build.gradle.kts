@@ -5,16 +5,16 @@ plugins {
 }
 
 android {
-    namespace = "com.vedanth.x100"
+    namespace = "com.vedanth.film24a"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.vedanth.x100"
+        applicationId = "com.vedanth.film24a"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
-        manifestPlaceholders["appLabel"] = "X100"
+        versionCode = 3
+        versionName = "0.3"
+        manifestPlaceholders["appLabel"] = "24A"
     }
     buildTypes {
         // Installs next to the real app (own id, recipes and storage), so a new version can be tried without touching it.
@@ -22,7 +22,7 @@ android {
             initWith(getByName("debug"))
             applicationIdSuffix = ".beta"
             versionNameSuffix = "-beta"
-            manifestPlaceholders["appLabel"] = "X100 β"
+            manifestPlaceholders["appLabel"] = "24A β"
             matchingFallbacks += "debug"
         }
     }
@@ -54,8 +54,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-// `./gradlew dist` -> dist/x100.apk (updates the installed app); `distBeta` -> dist/x100-beta.apk (installs beside it).
-for ((task, type, apk) in listOf(Triple("dist", "debug", "x100"), Triple("distBeta", "beta", "x100-beta"))) {
+// `./gradlew dist` -> dist/24a.apk (updates the installed app); `distBeta` -> dist/24a-beta.apk (installs beside it).
+for ((task, type, apk) in listOf(Triple("dist", "debug", "24a"), Triple("distBeta", "beta", "24a-beta"))) {
     tasks.register<Copy>(task) {
         dependsOn("assemble${type.replaceFirstChar { it.uppercase() }}")
         from(layout.buildDirectory.file("outputs/apk/$type/app-$type.apk"))

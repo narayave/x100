@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 24A: a strip of film. Sprocket holes, one 3:2 frame in negative-orange, and the edge print "24A ▸ 25" the
+     name comes from. Drawn on the 108dp adaptive-icon canvas; the strip runs off the edges on purpose. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#F1E8D8" android:pathData="M20,27 h5 v3.6 h-5 z M29,27 h5 v3.6 h-5 z M38,27 h5 v3.6 h-5 z M47,27 h5 v3.6 h-5 z M56,27 h5 v3.6 h-5 z M65,27 h5 v3.6 h-5 z M74,27 h5 v3.6 h-5 z M83,27 h5 v3.6 h-5 z M20,77.4 h5 v3.6 h-5 z M29,77.4 h5 v3.6 h-5 z M38,77.4 h5 v3.6 h-5 z M47,77.4 h5 v3.6 h-5 z M56,77.4 h5 v3.6 h-5 z M65,77.4 h5 v3.6 h-5 z M74,77.4 h5 v3.6 h-5 z M83,77.4 h5 v3.6 h-5 z" />
+    <path android:fillColor="#E0823A" android:pathData="M30,37 h48 v20 h-48 z" />
+    <path android:fillColor="#B65A26" android:pathData="M30,57 h48 v12 h-48 z" />
+    <path android:strokeColor="#E0823A" android:strokeWidth="0.55" android:strokeLineCap="square"
+        android:pathData="M30.6,71.6 h2 v1.5 h-2 v1.5 h2 M33.5,71.6 v1.6 h2 M35.5,71.6 v3 M36.4,74.6 L37.4,71.6 L38.4,74.6 M36.8,73.5 h1.2 M43.1,71.6 h2 v1.5 h-2 v1.5 h2 M48.0,71.6 h-2 v1.5 h2 v1.5 h-2" />
+    <path android:fillColor="#E0823A" android:pathData="M40.2,72.1 L41.8,73.1 L40.2,74.1 Z" />
+</vector>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark green film base, so 24A β is easy to tell from 24A on the home screen. -->
+    <color name="ic_launcher_background">#2F3B33</color>
+</resources>
