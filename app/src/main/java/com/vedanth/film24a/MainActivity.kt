@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -92,6 +93,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -157,6 +162,7 @@ private val EXIF_TAGS = listOf(
 )
 
 private const val EDIT_PREVIEW_PX = 1600
+private const val FULL_PX = 4096 // roll viewer: every pixel of a 12MP shot, under GPU texture limits
 // MP4 metadata (mdta keys) on 24A videos. The quicktime ones are what other apps show.
 private const val KEY_SOFTWARE = "com.apple.quicktime.software"
 private const val KEY_DESCRIPTION = "com.apple.quicktime.description"
@@ -216,8 +222,11 @@ class MainActivity : ComponentActivity() {
     private var rotation = Surface.ROTATION_0 // which way up the phone is, for photos and videos
     private var front by mutableStateOf(false)
     private var editing by mutableStateOf<Edit?>(null)
-    private var roll by mutableStateOf<List<Shot>?>(null) // the in-app viewer, newest first
+    private var roll by mutableStateOf<List<Shot>?>(null) // the in-app gallery, newest first
+    private var viewing by mutableStateOf<Int?>(null) // which shot is open full size; null = the grid
+    private var lastViewed = 0 // so the grid comes back scrolled to it
     private var editBase: Bitmap? = null // the photo, preview-sized, before the look
+    private var editRec by mutableStateOf<Recipe?>(null) // the editor's own recipe; the camera's stays as it is
     private var editPreview by mutableStateOf<Bitmap?>(null)
     private val editGen = AtomicInteger()
 
@@ -358,6 +367,22 @@ class MainActivity : ComponentActivity() {
     private fun moveRecipe(from: Int, to: Int) {
         recipes = recipes.toMutableList().apply { add(to, removeAt(from)) }
         saveRecipes()
+    }
+
+    private fun renameRecipe(r: Recipe, name: String) {
+        recipes = recipes.map { if (it.id == r.id) it.copy(name = name) else it }
+        saveRecipes()
+        if (editRec?.id == r.id) editRec = editRec?.copy(name = name)
+    }
+
+    /** Keep the editor's recipe, tweaks and all, as a new saved recipe. The camera keeps shooting with its own. */
+    private fun saveEditRecipe() {
+        val r = editRec ?: return
+        val copy = r.copy(id = System.currentTimeMillis(), name = "${r.name} copy")
+        recipes = recipes + copy
+        saveRecipes()
+        editRec = copy
+        naming = copy
     }
 
     private fun deleteRecipe() {
@@ -535,7 +560,15 @@ class MainActivity : ComponentActivity() {
 
     private fun openRoll() = Thread {
         val shots = queryRoll()
-        runOnUiThread { if (shots.isEmpty()) lastShot?.let { openShot(it.first) } else roll = shots }
+        runOnUiThread {
+            if (shots.isEmpty()) {
+                lastShot?.let { openShot(it.first) }
+                return@runOnUiThread
+            }
+            lastViewed = 0
+            viewing = null
+            roll = shots
+        }
     }.start()
 
     /** Software is "24A <recipe>" on our photos. */
@@ -561,7 +594,7 @@ class MainActivity : ComponentActivity() {
             checkNotNull(contentResolver.openInputStream(uri)).use { i -> tmp.outputStream().use { i.copyTo(it) } }
             val exif = ExifInterface(tmp)
             val kept = exif.getAttribute(ExifInterface.TAG_IMAGE_UNIQUE_ID)?.takeIf { original(it).exists() }
-            val developed = Recipe.fromExif(exif.getAttribute(ExifInterface.TAG_USER_COMMENT)) != null
+            val shotWith = Recipe.fromExif(exif.getAttribute(ExifInterface.TAG_USER_COMMENT))
             val id = kept ?: newId()
             val src = original(id)
             if (kept == null) tmp.copyTo(src) // so edits of the edit start from this photo, not from its new look
@@ -569,7 +602,8 @@ class MainActivity : ComponentActivity() {
             val focalMm = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)?.toIntOrNull()
             runOnUiThread {
                 editBase = base
-                editing = Edit(Uri.fromFile(src), id, stacked = developed && kept == null, focalMm, video = false)
+                editRec = shotWith ?: recipe
+                editing = Edit(Uri.fromFile(src), id, stacked = shotWith != null && kept == null, focalMm, video = false)
                 renderEdit()
             }
         } catch (e: Exception) {
@@ -598,9 +632,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val base = cropTo32(checkNotNull(frame) { "no video frame" }, 0)
+            val shotWith = Recipe.fromExif(meta[KEY_RECIPE] ?: meta[KEY_RECIPE_X100])
             runOnUiThread {
                 editBase = base
-                editing = Edit(src, kept ?: newId(), stacked = KEY_RECIPE in meta && kept == null, null, video = true)
+                editRec = shotWith ?: recipe
+                editing = Edit(src, kept ?: newId(), stacked = shotWith != null && kept == null, null, video = true)
                 renderEdit()
             }
         } catch (e: Exception) {
@@ -609,10 +645,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Re-render the editor preview with the current recipe; stale renders are skipped. */
+    /** Re-render the editor preview with the editor's recipe; stale renders are skipped. */
     private fun renderEdit() {
         val base = editBase ?: return
-        val look = recipe.look(sims[recipe.sim])
+        val r = editRec ?: recipe
+        val look = r.look(sims[r.sim])
         val gen = editGen.incrementAndGet()
         worker.execute {
             if (gen != editGen.get()) return@execute
@@ -623,8 +660,8 @@ class MainActivity : ComponentActivity() {
 
     private fun saveEdit() {
         val e = editing ?: return
-        val look = recipe.look(sims[recipe.sim])
-        val r = recipe
+        val r = editRec ?: recipe
+        val look = r.look(sims[r.sim])
         closeEdit()
         if (e.video) return developVideo(e.src, r, e.id, fallback = null)
         developing++
@@ -637,6 +674,7 @@ class MainActivity : ComponentActivity() {
     private fun closeEdit() {
         editing = null
         editBase = null
+        editRec = null
         editPreview = null
         editGen.incrementAndGet()
     }
@@ -838,10 +876,24 @@ class MainActivity : ComponentActivity() {
         val r = Recipe.fromExif(json)
         runOnUiThread {
             if (r == null) return@runOnUiThread toast("That has no 24A recipe in it")
+            if (editing != null) { // in the editor it's for this photo only
+                editRec = r
+                renderEdit()
+                return@runOnUiThread toast("Using ${r.name} from that shot")
+            }
             val copy = r.copy(id = System.currentTimeMillis())
             recipes = recipes + copy
             selectRecipe(copy)
             toast("Saved ${copy.name}")
+        }
+    }
+
+    /** The photo itself, up to [FULL_PX] on the long side, for the roll viewer. Blocking. */
+    private fun fullImage(uri: Uri): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
+        val long = max(info.size.width, info.size.height)
+        if (long > FULL_PX) {
+            val k = FULL_PX.toFloat() / long
+            d.setTargetSize((info.size.width * k).roundToInt(), (info.size.height * k).roundToInt())
         }
     }
 
@@ -858,7 +910,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Ui() = AppTheme {
         BackHandler(editing != null && !qOpen) { closeEdit() }
-        BackHandler(roll != null) { roll = null }
+        BackHandler(roll != null) { if (viewing != null) viewing = null else roll = null }
         BackHandler(qOpen) { qOpen = false }
         BackHandler(reordering) { reordering = false }
         Box(Modifier.fillMaxSize().background(Ink.Body).systemBarsPadding()) {
@@ -918,12 +970,18 @@ class MainActivity : ComponentActivity() {
                 enter = slideInVertically(tween(300, easing = ENTER)) { it } + fadeIn(tween(150)),
                 exit = slideOutVertically(tween(200, easing = EXIT)) { it } + fadeOut(tween(200)),
             ) {
-                val r = recipe
+                // In the editor, Q tweaks the photo's own recipe; saved recipes and the camera are left alone.
+                val inEditor = editing != null
+                val r = if (inEditor) editRec ?: recipe else recipe
                 QPanel(
-                    r, settings(sims.keys.sorted().ifEmpty { listOf(r.sim) }), qSetting, { qSetting = it }, ::editRecipe,
-                    canDelete = recipes.size > 1, onRename = { naming = r }, onDuplicate = ::duplicateRecipe,
+                    r, settings(sims.keys.sorted().ifEmpty { listOf(r.sim) }), qSetting, { qSetting = it },
+                    if (inEditor) { it -> editRec = it; renderEdit() } else ::editRecipe,
+                    note = if (inEditor) "Changes here are for this shot only" else null,
+                    onRename = if (inEditor) null else { { naming = r } },
+                    onDuplicate = if (inEditor) ::saveEditRecipe else ::duplicateRecipe,
                     onImport = { pickShot.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                    onDelete = { deleting = true }, onReorder = { reordering = true }, onDone = { qOpen = false },
+                    onDelete = if (inEditor || recipes.size < 2) null else { { deleting = true } },
+                    onReorder = { reordering = true }, onDone = { qOpen = false },
                 )
             }
 
@@ -946,7 +1004,7 @@ class MainActivity : ComponentActivity() {
                 title = { Text("Recipe name") },
                 text = { OutlinedTextField(text, { text = it }, singleLine = true) },
                 confirmButton = {
-                    TextButton({ editRecipe(recipe.copy(name = text.trim().ifEmpty { r.name })); naming = null }) { Text("Save") }
+                    TextButton({ renameRecipe(r, text.trim().ifEmpty { r.name }); naming = null }) { Text("Save") }
                 },
                 dismissButton = { TextButton({ naming = null }) { Text("Cancel") } },
             )
@@ -982,16 +1040,20 @@ class MainActivity : ComponentActivity() {
         contentAlignment = Alignment.Center,
     ) { Text("Q", style = Type.value) }
 
-    /** An earlier photo with the current recipe on it. Pick recipes from the strip, tweak with Q, save as a new photo. */
+    /**
+     * An earlier shot with its own recipe on it: the one it was made with, until you pick another from the strip or
+     * tweak it with Q. None of that changes what the camera shoots with. Saves a new copy.
+     */
     @Composable
     private fun PhotoEditor(e: Edit) = Column(Modifier.fillMaxSize().background(Ink.Body)) {
+        val r = editRec ?: recipe
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
             editPreview?.let { bmp ->
                 Box(Modifier.aspectRatio(bmp.width.toFloat() / bmp.height)) {
-                    Image(bmp.asImageBitmap(), "Photo with ${recipe.name}", Modifier.fillMaxSize())
+                    Image(bmp.asImageBitmap(), "Photo with ${r.name}", Modifier.fillMaxSize())
                     Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
-                        Text(recipe.name, style = Type.overlay)
-                        Text(recipe.sim, style = Type.overlaySmall)
+                        Text(r.name, style = Type.overlay)
+                        Text(r.sim, style = Type.overlaySmall)
                     }
                 }
             } ?: Text("Developing…", style = Type.label)
@@ -1001,7 +1063,7 @@ class MainActivity : ComponentActivity() {
             else "This photo was taken before the app kept originals, so the recipe goes on top of its old look.",
             style = Type.label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-        RecipeStrip(recipes, recipeId, ::selectRecipe)
+        RecipeStrip(recipes, r.id, onSelect = { editRec = it; renderEdit() })
         Row(
             Modifier.fillMaxWidth().height(96.dp).padding(horizontal = 20.dp),
             Arrangement.SpaceBetween, Alignment.CenterVertically,
@@ -1012,20 +1074,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Swipe through everything shot with 24A. Tap opens it in the phone's gallery (zoom, delete). */
+    /** Everything shot with 24A, newest first, as a grid. Tap one to see it full size. */
     @Composable
-    private fun Roll(shots: List<Shot>) = Column(Modifier.fillMaxSize().background(Ink.Body)) {
-        val pager = rememberPagerState { shots.size }
+    private fun Roll(shots: List<Shot>) {
+        val at = viewing
+        if (at != null) RollViewer(shots, at.coerceIn(shots.indices))
+        else Column(Modifier.fillMaxSize().background(Ink.Body)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text(if (shots.size == 1) "1 shot" else "${shots.size} shots", style = Type.label, modifier = Modifier.padding(start = 12.dp))
+                Control("Close") { roll = null }
+            }
+            LazyVerticalGrid(
+                GridCells.Fixed(3), Modifier.weight(1f), rememberLazyGridState(initialFirstVisibleItemIndex = lastViewed),
+                horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                itemsIndexed(shots, key = { _, s -> s.uri }) { i, s -> RollCell(s) { viewing = i } }
+            }
+        }
+    }
+
+    @Composable
+    private fun RollCell(s: Shot, onOpen: () -> Unit) {
+        val thumb by produceState<Bitmap?>(null, s.uri) {
+            value = withContext(Dispatchers.IO) { runCatching { contentResolver.loadThumbnail(s.uri, Size(360, 360), null) }.getOrNull() }
+        }
+        Box(Modifier.aspectRatio(1f).background(Ink.Raised).clickable(role = Role.Button, onClickLabel = "View", onClick = onOpen)) {
+            thumb?.let { Image(it.asImageBitmap(), if (s.video) "Video" else "Photo", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            if (s.video) Text("▶", style = Type.overlaySmall, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp))
+        }
+    }
+
+    /** One shot full size; swipe for the next, pinch or double-tap to zoom. */
+    @Composable
+    private fun RollViewer(shots: List<Shot>, start: Int) = Column(Modifier.fillMaxSize().background(Ink.Body)) {
+        val pager = rememberPagerState(start) { shots.size }
+        LaunchedEffect(pager.currentPage) { lastViewed = pager.currentPage }
         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth(), key = { shots[it].uri }, beyondViewportPageCount = 1) { RollPage(shots[it]) }
         val s = shots[pager.currentPage.coerceIn(shots.indices)]
         Row(
-            Modifier.fillMaxWidth().height(96.dp).padding(horizontal = 20.dp),
+            Modifier.fillMaxWidth().height(96.dp).padding(horizontal = 8.dp),
             Arrangement.SpaceBetween, Alignment.CenterVertically,
         ) {
-            Control("Close") { roll = null }
+            Control("Grid") { viewing = null }
             Text("${pager.currentPage + 1} / ${shots.size}", style = Type.label)
-            if (s.video) Control("Play") { openShot(s.uri) }
-            Control("Edit", color = Ink.Brass) { roll = null; worker.execute { loadEdit(s.uri) } }
+            Control(if (s.video) "Play" else "Gallery") { openShot(s.uri) }
+            Control("Edit", color = Ink.Brass) { roll = null; viewing = null; worker.execute { loadEdit(s.uri) } }
             Control("Share") { share(s) }
         }
     }
@@ -1034,18 +1127,20 @@ class MainActivity : ComponentActivity() {
     private fun RollPage(s: Shot) {
         val page by produceState<Pair<Bitmap, String?>?>(null, s.uri) {
             value = withContext(Dispatchers.IO) {
-                runCatching { contentResolver.loadThumbnail(s.uri, Size(1600, 1600), null) to if (s.video) videoMeta(s.uri)[KEY_SOFTWARE]?.removePrefix("24A ") ?: "Video" else recipeOf(s.uri) }
-                    .onFailure { Log.w(TAG, "could not load ${s.uri}", it) }.getOrNull()
+                runCatching {
+                    if (s.video) contentResolver.loadThumbnail(s.uri, Size(1600, 1600), null) to (videoMeta(s.uri)[KEY_SOFTWARE]?.removePrefix("24A ") ?: "Video")
+                    else fullImage(s.uri) to recipeOf(s.uri)
+                }.onFailure { Log.w(TAG, "could not load ${s.uri}", it) }.getOrNull()
             }
         }
-        Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = "Open in gallery") { openShot(s.uri) }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             page?.let { (bmp, label) ->
-                Box(Modifier.aspectRatio(bmp.width.toFloat() / bmp.height)) {
+                if (s.video) {
                     Image(bmp.asImageBitmap(), label, Modifier.fillMaxSize())
-                    label?.let { Text(it, style = Type.overlay, modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)) }
-                    if (s.video) Text("▶", style = Type.overlay, modifier = Modifier.align(Alignment.Center))
-                }
-            }
+                    Text("▶", style = Type.overlay, modifier = Modifier.align(Alignment.Center))
+                } else Zoomable(Modifier.fillMaxSize()) { Image(bmp.asImageBitmap(), label, Modifier.fillMaxSize()) }
+                label?.let { Text(it, style = Type.overlay, modifier = Modifier.align(Alignment.BottomStart).padding(16.dp)) }
+            } ?: Text("Loading…", style = Type.label)
         }
     }
 

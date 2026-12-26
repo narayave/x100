@@ -8,6 +8,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -29,6 +33,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -36,6 +41,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -49,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -229,7 +237,7 @@ fun Choices(values: List<String>, index: Int, onChange: (Int) -> Unit) {
 @Composable
 fun QPanel(
     recipe: Recipe, settings: List<Setting>, selected: Int, onSelect: (Int) -> Unit, onChange: (Recipe) -> Unit,
-    canDelete: Boolean, onRename: () -> Unit, onDuplicate: () -> Unit, onImport: () -> Unit, onDelete: () -> Unit,
+    note: String?, onRename: (() -> Unit)?, onDuplicate: () -> Unit, onImport: () -> Unit, onDelete: (() -> Unit)?,
     onReorder: () -> Unit, onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -237,11 +245,12 @@ fun QPanel(
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 recipe.name, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).clickable(onClickLabel = "Rename", onClick = onRename),
+                modifier = Modifier.weight(1f).then(if (onRename != null) Modifier.clickable(onClickLabel = "Rename", onClick = onRename) else Modifier),
             )
             Control("Reorder", onClick = onReorder)
             Control("Done", color = Ink.Brass, onClick = onDone)
         }
+        note?.let { Text(it, style = Type.label) }
         Spacer(Modifier.height(8.dp))
         // 4 x 3 grid with hairline rules between tiles.
         settings.chunked(4).forEach { row ->
@@ -276,10 +285,10 @@ fun QPanel(
             Editor(s, recipe, onChange)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.Start) {
-            Control("Rename", onClick = onRename)
+            onRename?.let { Control("Rename", onClick = it) }
             Control("Save as new", onClick = onDuplicate)
             Control("From photo", onClick = onImport)
-            if (canDelete) Control("Delete", onClick = onDelete)
+            onDelete?.let { Control("Delete", onClick = it) }
         }
     }
 }
@@ -314,8 +323,9 @@ private fun Editor(s: Setting, recipe: Recipe, onChange: (Recipe) -> Unit) {
 @Composable
 fun RecipeStrip(recipes: List<Recipe>, currentId: Long, onSelect: (Recipe) -> Unit, modifier: Modifier = Modifier) {
     val state = rememberLazyListState()
-    val index = recipes.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+    val index = recipes.indexOfFirst { it.id == currentId } // -1: a recipe that isn't saved (the editor's, from a photo)
     LaunchedEffect(index, recipes.size) {
+        if (index < 0) return@LaunchedEffect
         if (state.layoutInfo.visibleItemsInfo.none { it.index == index }) state.scrollToItem(index)
         val item = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return@LaunchedEffect
         val center = (state.layoutInfo.viewportStartOffset + state.layoutInfo.viewportEndOffset) / 2
@@ -334,6 +344,50 @@ fun RecipeStrip(recipes: List<Recipe>, currentId: Long, onSelect: (Recipe) -> Un
                 )
             }
         }
+    }
+}
+
+/**
+ * Pinch or double-tap to zoom, drag to look around while zoomed. At 1x one-finger swipes pass through, so it sits
+ * inside a pager. The gestures live on the outer box and the transform on the inner one, so moving the picture
+ * doesn't move the coordinates the gestures are measured in.
+ */
+@Composable
+fun Zoomable(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var box by remember { mutableStateOf(IntSize.Zero) }
+    fun clamp(o: Offset, s: Float): Offset {
+        val mx = box.width * (s - 1) / 2
+        val my = box.height * (s - 1) / 2
+        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+    Box(
+        modifier.clipToBounds().onSizeChanged { box = it }
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = { p ->
+                    if (scale > 1f) { scale = 1f; offset = Offset.Zero }
+                    else { scale = 2.5f; offset = clamp((Offset(box.width / 2f, box.height / 2f) - p) * 1.5f, 2.5f) } // keeps p under the finger
+                })
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val e = awaitPointerEvent()
+                        if (e.changes.size > 1 || scale > 1f) {
+                            scale = (scale * e.calculateZoom()).coerceIn(1f, 6f)
+                            offset = if (scale == 1f) Offset.Zero else clamp(offset + e.calculatePan(), scale)
+                            e.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                    } while (e.changes.any { it.pressed })
+                }
+            },
+    ) {
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y },
+            contentAlignment = Alignment.Center,
+        ) { content() }
     }
 }
 

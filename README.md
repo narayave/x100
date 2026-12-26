@@ -19,13 +19,18 @@ Photos save to `DCIM/24A/24A_nnnn.JPG`. Each photo carries its recipe in EXIF: r
 ImageDescription, JSON in UserComment. Videos carry the same in MP4 metadata (`com.apple.quicktime.software` /
 `description`, plus `com.vedanth.film24a.recipe` JSON). **From photo** in the Q menu reads either back into a new saved recipe.
 
-**Edit** (above the thumbnail) opens any photo or video on the phone, shows it with the current recipe, and saves a
+**Edit** (above the thumbnail) opens any photo or video on the phone with its own recipe (the one it was shot with,
+else the camera's), and saves a
 re-developed copy (3:2, like everything 24A makes; HDR videos are tone-mapped to SDR). Shots taken from now on keep their untouched camera original in app storage
 (`files/originals/<ImageUniqueID>.jpg`), so re-editing never stacks looks. Photos without a kept original and get
 the new look on top of the old one; the editor says so.
 
-**Roll**: tap the thumbnail to swipe through everything shot with 24A, newest first (recipe name on each photo).
-Edit, Share or tap to open it in the phone's gallery for zoom/delete. It lists only files this app created (no storage
+Picking a recipe or tweaking it in Q there changes only that shot, never the camera's recipe or your saved ones;
+**Save as new** in Q keeps the tweak as a recipe.
+
+**Roll**: tap the thumbnail for a grid of everything shot with 24A, newest first. Tap one to view it full resolution
+(pinch or double-tap to zoom, swipe for the next, recipe name on each photo); Edit, Share, or Gallery to open it in the
+phone's gallery app. It lists only files this app created (no storage
 permission), so an uninstall + reinstall hides older shots from the roll; they stay in the gallery.
 
 **Selfie** switches to the front camera: the viewfinder is mirrored, saved photos and videos are not.
